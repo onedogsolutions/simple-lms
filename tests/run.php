@@ -152,6 +152,10 @@ namespace {
 	function get_current_user_id(): int {
 		return (int) $GLOBALS['slms_current_user'];
 	}
+	function wp_get_current_user(): \stdClass {
+		$uid = (int) $GLOBALS['slms_current_user'];
+		return (object) array( 'ID' => $uid, 'display_name' => 'User ' . $uid, 'user_email' => 'user' . $uid . '@example.test' );
+	}
 	function current_user_can( string $capability, int ...$args ): bool {
 		return in_array( $capability, array( 'manage_options', 'edit_posts', 'edit_post' ), true )
 			? (bool) ( $GLOBALS['slms_admin'] ?? true )
@@ -457,7 +461,18 @@ namespace {
 	final class SLMS_Test_WPDB {
 		public string $pmpro_groups = 'wp_pmpro_groups';
 		public string $pmpro_membership_levels_groups = 'wp_pmpro_membership_levels_groups';
+		public string $pmpro_membership_orders = 'wp_pmpro_membership_orders';
+		public string $pmpro_discount_codes_uses = 'wp_pmpro_discount_codes_uses';
+		public string $pmpro_discount_codes = 'wp_pmpro_discount_codes';
 		public function get_results( string $query, string $output = 'OBJECT' ): array {
+			if ( preg_match( '/FROM wp_pmpro_membership_orders WHERE user_id = (\d+)/', $query, $matches ) ) {
+				$rows = array_values( array_filter(
+					$GLOBALS['slms_pmpro_orders'] ?? array(),
+					static fn( array $row ): bool => (int) $row['user_id'] === (int) $matches[1] && in_array( $row['status'], array( 'success', 'refunded' ), true )
+				) );
+				usort( $rows, static fn( array $a, array $b ): int => strcmp( (string) $b['timestamp'], (string) $a['timestamp'] ) );
+				return $rows;
+			}
 			return str_contains( $query, 'pmpro_groups' ) ? $GLOBALS['slms_pmpro_groups'] : array();
 		}
 		public function get_var( string $query ): mixed {
@@ -468,6 +483,18 @@ namespace {
 							return $row['group'];
 					}
 				}
+			}
+			if ( preg_match( '/SELECT c.code FROM wp_pmpro_discount_codes_uses u JOIN wp_pmpro_discount_codes c ON c.id = u.code_id WHERE u.order_id = (\d+)/', $query, $matches ) ) {
+				foreach ( $GLOBALS['slms_pmpro_code_uses'] ?? array() as $use ) {
+					if ( (int) $use['order_id'] === (int) $matches[1] ) {
+						foreach ( $GLOBALS['slms_pmpro_codes'] ?? array() as $code ) {
+							if ( (int) $code['id'] === (int) $use['code_id'] ) {
+								return $code['code'];
+							}
+						}
+					}
+				}
+				return null;
 			}
 			return null;
 		}
@@ -1086,6 +1113,53 @@ namespace {
 	SLMS_Settings::update( array( 'pmpro_default_checkout_cta_label' => 'Buy this course' ) );
 	same( 'Buy this course', SLMS_PMPro::checkout_cta_label(), 'Custom CTA labels should apply.' );
 	SLMS_Settings::update( array( 'pmpro_default_checkout_cta_label' => 'Enroll Now' ) );
+
+	// ---- Phase 10: 90-day expiration guard and purchase history ----
+	// Fixed test "now" is 2026-11-26 12:00:00 (current_time stub).
+	$expired_level = clone $level_b;
+	$expired_level->enddate = strtotime( '2026-11-25 12:00:00' );
+	$active_level = clone $level_solo;
+	$active_level->enddate = strtotime( '2026-12-26 12:00:00' );
+	$lifetime_level = clone $level_solo;
+	$lifetime_level->id = 14;
+	$lifetime_level->enddate = '0000-00-00 00:00:00';
+	check( SLMS_PMPro::level_is_expired( $expired_level ), 'A past enddate must count as expired even while status is active.' );
+	check( ! SLMS_PMPro::level_is_expired( $active_level ), 'A future enddate must stay active.' );
+	check( ! SLMS_PMPro::level_is_expired( $lifetime_level ), 'Zero enddates must never expire.' );
+	check( SLMS_PMPro::level_is_expired( (object) array( 'id' => 11, 'enddate' => '2026-11-25 12:00:00' ) ), 'String enddates should be compared in the site-local frame.' );
+	$GLOBALS['slms_pmpro_user_levels'][60] = array( $expired_level, $active_level );
+	SLMS_Access::flush_cache();
+	same( array( 13 ), SLMS_PMPro::user_level_ids( 60 ), 'Expired levels must be excluded from the active level list.' );
+	same( array( 5 ), SLMS_Access::accessible_course_ids( 60 ), 'Expired levels must not unlock their courses.' );
+	same( false, SLMS_Access::can_access( 2, 60 ), 'The expired level\'s course must stay locked.' );
+	same( true, SLMS_Access::can_access( 5, 60 ), 'The active level\'s course must stay unlocked.' );
+
+	$GLOBALS['slms_pmpro_orders'] = array(
+		array( 'id' => 901, 'code' => 'SLMSGF101', 'user_id' => 60, 'membership_id' => 13, 'subtotal' => 50.0, 'total' => 50.0, 'status' => 'success', 'timestamp' => '2026-11-20 10:00:00', 'payment_transaction_id' => 'pi_101' ),
+		array( 'id' => 902, 'code' => 'SLMSGF102', 'user_id' => 60, 'membership_id' => 11, 'subtotal' => 159.0, 'total' => 143.10, 'status' => 'success', 'timestamp' => '2026-07-01 09:00:00', 'payment_transaction_id' => 'pi_102' ),
+		array( 'id' => 903, 'code' => 'OTHER', 'user_id' => 61, 'membership_id' => 11, 'subtotal' => 159.0, 'total' => 159.0, 'status' => 'success', 'timestamp' => '2026-11-01 09:00:00', 'payment_transaction_id' => 'pi_103' ),
+	);
+	$GLOBALS['slms_pmpro_codes'] = array( array( 'id' => 5, 'code' => 'HALFOFFCLASS' ) );
+	$GLOBALS['slms_pmpro_code_uses'] = array( array( 'code_id' => 5, 'user_id' => 60, 'order_id' => 902, 'timestamp' => '2026-07-01 09:00:00' ) );
+	$history = SLMS_PMPro::order_history( 60 );
+	same( 2, count( $history ), 'Order history should include only the student\'s orders.' );
+	same( 'SLMSGF101', $history[0]['code'], 'Order history should sort newest first.' );
+	same( 'active', $history[0]['access_status'], 'Recent purchases should show active access.' );
+	same( '2027-02-18 10:00:00', $history[0]['expires'], 'Access expiration should be purchase + 90 days.' );
+	same( 'expired', $history[1]['access_status'], 'Old purchases should show expired access.' );
+	same( 'HALFOFFCLASS', $history[1]['coupon'], 'Order history should surface the coupon used.' );
+	same( 143.10, $history[1]['total'], 'Order history should show the actual amount paid.' );
+	check( in_array( 'Checkout Course', $history[0]['course_titles'], true ), 'Order history should resolve linked course titles.' );
+	same( array(), SLMS_PMPro::order_history( 0 ), 'Guests must not see order history.' );
+
+	$GLOBALS['slms_current_user'] = 60;
+	$account_html = SLMS_Shortcodes::account();
+	check( str_contains( $account_html, 'simple-lms-orders-table' ), 'The PMPro account tab should render the order ledger.' );
+	check( str_contains( $account_html, 'SLMSGF101' ) && str_contains( $account_html, 'HALFOFFCLASS' ), 'The ledger should show order codes and coupons.' );
+	check( str_contains( $account_html, 'simple-lms-badge--active' ) && str_contains( $account_html, 'simple-lms-badge--expired' ), 'The ledger should badge active and expired access.' );
+	$GLOBALS['slms_current_user'] = 1;
+	$GLOBALS['slms_pmpro_orders'] = array();
+	$GLOBALS['slms_pmpro_code_uses'] = array();
 
 	// Restore shared state for any later assertions.
 	SLMS_Settings::update( array( 'access_method' => 'native' ) );

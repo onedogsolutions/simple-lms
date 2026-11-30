@@ -224,6 +224,9 @@ final class SLMS_PMPro {
 	/**
 	 * Active level IDs held by a user (PMPro 3.x multi-level safe).
 	 *
+	 * PMPro's API filters only status = 'active' and relies on its daily cron
+	 * to expire rows, so levels whose enddate has passed are excluded here.
+	 *
 	 * @param int $user_id User ID.
 	 * @return int[]
 	 */
@@ -233,12 +236,100 @@ final class SLMS_PMPro {
 		}
 		$ids = array();
 		foreach ( (array) pmpro_getMembershipLevelsForUser( $user_id ) as $level ) {
+			if ( self::level_is_expired( $level ) ) {
+				continue;
+			}
 			$level_id = self::level_id( $level );
 			if ( $level_id > 0 ) {
 				$ids[] = $level_id;
 			}
 		}
 		return array_values( array_unique( $ids ) );
+	}
+
+	/**
+	 * Whether a membership row's enddate has passed.
+	 *
+	 * PMPro returns enddate as a UNIX timestamp derived from the stored
+	 * site-local wall clock, so the comparison stays in the same frame via
+	 * strtotime( current_time( 'mysql' ) ). Empty/zero enddates never expire.
+	 *
+	 * @param mixed $level Level object, array, or scalar.
+	 * @return bool
+	 */
+	public static function level_is_expired( mixed $level ): bool {
+		if ( ! is_object( $level ) && ! is_array( $level ) ) {
+			return false;
+		}
+		$enddate = is_object( $level ) ? ( $level->enddate ?? null ) : ( $level['enddate'] ?? null );
+		if ( null === $enddate || '' === $enddate || '0000-00-00 00:00:00' === $enddate ) {
+			return false;
+		}
+		$timestamp = is_numeric( $enddate ) ? (int) $enddate : strtotime( (string) $enddate );
+		if ( ! $timestamp ) {
+			return false;
+		}
+		return $timestamp < strtotime( current_time( 'mysql' ) );
+	}
+
+	/**
+	 * Historical PMPro orders for one student, with coupon and expiration data.
+	 *
+	 * @param int $user_id User ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function order_history( int $user_id ): array {
+		$wpdb = $GLOBALS['wpdb'] ?? null;
+		if ( $user_id < 1 || ! self::is_active() || ! is_object( $wpdb ) || ! isset( $wpdb->pmpro_membership_orders ) ) {
+			return array();
+		}
+		$orders = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, code, membership_id, subtotal, total, status, timestamp, payment_transaction_id FROM {$wpdb->pmpro_membership_orders} WHERE user_id = %d AND status IN ('success','refunded') ORDER BY timestamp DESC, id DESC",
+				$user_id
+			),
+			ARRAY_A
+		);
+		if ( empty( $orders ) || ! is_array( $orders ) ) {
+			return array();
+		}
+
+		$levels = self::all_levels();
+		$now    = strtotime( current_time( 'mysql' ) );
+		$rows   = array();
+		foreach ( $orders as $order ) {
+			$order_id   = (int) $order['id'];
+			$level_id   = (int) $order['membership_id'];
+			$course_ids = self::level_course_ids( $level_id );
+			$titles     = array_map( static fn( int $id ): string => get_the_title( $id ), $course_ids );
+			$coupon     = '';
+			if ( isset( $wpdb->pmpro_discount_codes_uses, $wpdb->pmpro_discount_codes ) ) {
+				$coupon = (string) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT c.code FROM {$wpdb->pmpro_discount_codes_uses} u JOIN {$wpdb->pmpro_discount_codes} c ON c.id = u.code_id WHERE u.order_id = %d LIMIT 1",
+						$order_id
+					)
+				);
+			}
+			$purchased = strtotime( (string) $order['timestamp'] );
+			$expires   = $purchased ? strtotime( '+90 days', $purchased ) : false;
+			$rows[]    = array(
+				'order_id'     => $order_id,
+				'code'         => (string) $order['code'],
+				'timestamp'    => (string) $order['timestamp'],
+				'level_id'     => $level_id,
+				'level_name'   => (string) ( $levels[ $level_id ]->name ?? '' ),
+				'course_ids'   => $course_ids,
+				'course_titles' => $titles,
+				'subtotal'     => (float) $order['subtotal'],
+				'total'        => (float) $order['total'],
+				'status'       => (string) $order['status'],
+				'coupon'       => $coupon,
+				'expires'      => $expires ? gmdate( 'Y-m-d H:i:s', $expires ) : '',
+				'access_status' => ( $expires && $expires > $now && 'success' === $order['status'] ) ? 'active' : 'expired',
+			);
+		}
+		return $rows;
 	}
 
 	/**

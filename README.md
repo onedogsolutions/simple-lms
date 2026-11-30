@@ -62,6 +62,14 @@ After activation, open **SimpleLMS → Settings**. Defaults use:
 
 Settings are stored in the `simple_lms_settings` option. WooCommerce product meta `_slms_course_id` and PMPro level meta `_slms_course_ids` remain supported as optional access adapters.
 
+### Paid Memberships Pro integration
+
+When `access_method = pmpro`, course access resolves from the student's active PMPro levels through the levelmeta binding `_slms_course_ids` (levels are tables, not posts). The core maintains the O(1) reverse lookup `_slms_pmpro_level_ids` on each course.
+
+- **90-day access policy:** imported course levels and every discount-code level override carry `expiration_number = 90`, `expiration_period = 'Day'`. Because PMPro's `pmpro_getMembershipLevelsForUser()` filters only `status = 'active'` (its daily cron flips expired rows), `SLMS_Access` and `SLMS_PMPro::user_level_ids()` additionally exclude levels whose `enddate` has passed, so expired purchases lock immediately while historical orders and earned certificates stay visible.
+- **Purchase History tab:** in PMPro mode `[simple_lms_account]` renders the historical order ledger — order date and code, linked course titles, coupon used, amount paid, access expiration (purchase + 90 days), and an Active/Expired/Refunded badge — falling back to course cards when no orders exist.
+- The sibling `simple-lms-migrator` plugin imports GF registration pricing as levels (deterministic name-matched course bindings with a repair pass), GF coupons as PMPro discount codes (including archived and historical-only codes), and per-student purchase history as `MemberOrder` records with coupon linkage and purchase-date-based 90-day membership reconciliation. See [docs/STATE.md](docs/STATE.md) for the batch confirmations and approval gates.
+
 Provider switches (General tab): `verification_provider` (`gravity_forms` | `native_quiz`) and `certificate_provider` (`gravity_pdf` | `native_certificate`). Native providers stay dark until `enable_native_quizzes` / `enable_native_certificates` are enabled. `default_certificate_template_id` sets the site-wide certificate fallback and `certificate_pdf_enabled` toggles PDF generation (HTML fallback when off).
 
 Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`; reconcile that difference before rollout. See [docs/STATE.md](docs/STATE.md) for verified identifiers and approval gates.

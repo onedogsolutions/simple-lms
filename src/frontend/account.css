@@ -94,3 +94,45 @@
   background: #fee2e2;
   color: #991b1b;
 }
+
+.simple-lms-account__orders {
+  overflow-x: auto;
+}
+
+.simple-lms-orders-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.simple-lms-orders-table th,
+.simple-lms-orders-table td {
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid #e3e6f2;
+  white-space: nowrap;
+}
+
+.simple-lms-orders-table th {
+  color: #011638;
+  font-weight: 650;
+  background: #f4f6fd;
+}
+
+.simple-lms-badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.15rem 0.65rem;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.simple-lms-badge--active {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.simple-lms-badge--expired {
+  background: #fee2e2;
+  color: #991b1b;
+}

@@ -292,14 +292,27 @@ final class SLMS_Shortcodes {
 	/**
 	 * Render courses linked to the current student's enrollment.
 	 *
+	 * In PMPro mode the tab shows the historical order ledger (date, code,
+	 * course, coupon, total, 90-day expiration badge); course cards remain as
+	 * the fallback when no orders exist yet.
+	 *
 	 * @return string
 	 */
 	private static function purchased_courses(): string {
-		$course_ids = SLMS_Access::accessible_course_ids();
+		$pmpro_mode = 'pmpro' === (string) SLMS_Settings::get( 'access_method', 'native' );
 		$billing    = '';
-		if ( 'pmpro' === (string) SLMS_Settings::get( 'access_method', 'native' ) && function_exists( 'pmpro_url' ) ) {
+		if ( $pmpro_mode && function_exists( 'pmpro_url' ) ) {
 			$billing = (string) pmpro_url( 'billing' );
 		}
+
+		if ( $pmpro_mode ) {
+			$orders = SLMS_PMPro::order_history( get_current_user_id() );
+			if ( ! empty( $orders ) ) {
+				return self::order_history_table( $orders ) . self::billing_link( $billing );
+			}
+		}
+
+		$course_ids = SLMS_Access::accessible_course_ids();
 		if ( empty( $course_ids ) ) {
 			$output = '<p>' . esc_html__( 'No purchased courses yet.', 'simple-lms' ) . '</p>';
 			return $output . self::billing_link( $billing );
@@ -314,6 +327,44 @@ final class SLMS_Shortcodes {
 		}
 
 		return $output . '</div>' . self::billing_link( $billing );
+	}
+
+	/**
+	 * Render the historical PMPro order ledger with expiration badges.
+	 *
+	 * @param array<int, array<string, mixed>> $orders Order history rows.
+	 * @return string
+	 */
+	private static function order_history_table( array $orders ): string {
+		$output  = '<div class="simple-lms-account__orders"><table class="simple-lms-orders-table">';
+		$output .= '<thead><tr>';
+		$output .= '<th>' . esc_html__( 'Date', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Order', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Course', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Coupon', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Paid', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Access expires', 'simple-lms' ) . '</th>';
+		$output .= '<th>' . esc_html__( 'Status', 'simple-lms' ) . '</th>';
+		$output .= '</tr></thead><tbody>';
+		foreach ( $orders as $order ) {
+			$course_label = ! empty( $order['course_titles'] ) ? implode( ', ', $order['course_titles'] ) : (string) $order['level_name'];
+			$badge        = 'active' === $order['access_status']
+				? '<span class="simple-lms-badge simple-lms-badge--active">' . esc_html__( 'Active', 'simple-lms' ) . '</span>'
+				: '<span class="simple-lms-badge simple-lms-badge--expired">' . esc_html__( 'Expired', 'simple-lms' ) . '</span>';
+			if ( 'refunded' === $order['status'] ) {
+				$badge = '<span class="simple-lms-badge simple-lms-badge--expired">' . esc_html__( 'Refunded', 'simple-lms' ) . '</span>';
+			}
+			$output .= '<tr>';
+			$output .= '<td><time datetime="' . esc_attr( (string) $order['timestamp'] ) . '">' . esc_html( self::format_date( (string) $order['timestamp'] ) ) . '</time></td>';
+			$output .= '<td>' . esc_html( (string) $order['code'] ) . '</td>';
+			$output .= '<td>' . esc_html( $course_label ) . '</td>';
+			$output .= '<td>' . ( '' !== $order['coupon'] ? esc_html( (string) $order['coupon'] ) : '—' ) . '</td>';
+			$output .= '<td>' . esc_html( '$' . number_format( (float) $order['total'], 2 ) ) . '</td>';
+			$output .= '<td>' . ( '' !== $order['expires'] ? esc_html( self::format_date( (string) $order['expires'] ) ) : '—' ) . '</td>';
+			$output .= '<td>' . $badge . '</td>';
+			$output .= '</tr>';
+		}
+		return $output . '</tbody></table></div>';
 	}
 
 	/**

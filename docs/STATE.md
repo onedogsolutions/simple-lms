@@ -304,6 +304,133 @@ Staging deployment (hash-verified ZIP `babf4605…71ea`, 422 files, 4,440,024 by
 - Admin: `SLMS_Admin::render_page()` prints mount + `window.simpleLMSAdmin` + `cssUrl`; `GET /courses`, `/lessons`, `/quizzes` all 200. Loopback `wp-admin/admin.php?page=simple-lms` fetches 302 to the site's custom `/login/` gate even with valid session cookies (REST accepts the same credentials) — a staging login-policy limitation for synthetic sessions, not a plugin regression; full wp-admin HTML check needs a real browser session.
 - The deployment ZIP remains in uploads under its sha256 name. Pilot quiz 1901 attempt budget is now exhausted (3 audit records); future submit smoke tests need a fresh pilot quiz or fixture reset.
 
+## Phase 10 discovery — Course importer & PMPro update plan (2026-11-30, read-only via Novamira)
+
+Two read-only `execute-php` audits (attention 0, `changed_rows: []`, 0 emails) against `staging.laseraesthetics.org` for the approved plan: name-based matching, 90-day expiration, coupon import, per-student purchase history.
+
+### Audit A — courses, levels, coupons, membership state
+
+- **The plan's "defaulted to 10 hours" premise does not match staging.** All 10 levels (1–10) are already bound 1:1 to the correct courses via the `_legacy_post_id` selector mapping (1863→[1], 1864→[2], 1872→[3], 1865→[4], 1866→[5], 1867→[6], 1868→[7], 1869→[8], 1870→[9], 1871→[10]); reverse lookups correct. There is no `$courses[0]` fallback anywhere in the migrator. The name matcher is therefore implemented as a deterministic validation/repair layer, not a fix for live misbindings.
+- **Naming edge case:** level 5 / GF product 24 is `Laser Tatoo Removal` (source typo) while course 1866 is `Laser Tattoo Removal`. Exact normalized match fails; the token tier must accept it. All other GF product labels equal course titles exactly (full "Continuing Education" titles, no price suffixes).
+- **All 10 levels have `expiration_number = 0`, `expiration_period = ''`** (lifetime). 90 Day must be applied to levels and discount-code level overrides.
+- **12 coupon feeds** (11 active, 1 archived `LHR66` with no end date). Feed meta is a **JSON string**, not PHP-serialized. All `usageLimit` empty (unlimited); `usageCount` present (e.g. FreeExam2020 96, 45offexamsonly 134, 10thanks 160). Codes are mixed-case in feeds (`10thanks`, `45offexamsonly`).
+- **1,634 active `memberships_users` rows**, all `startdate = 2026-11-30 14:54–14:57` (the backfill run time, not purchase dates) and `enddate = 0000-00-00` — historical expiration repair must rewrite these from original purchase timestamps.
+- **0 orders, 0 discount codes, 0 code-level rows, 0 code uses.** `pmpro_membership_ordermeta` table present.
+- Site timezone `America/Chicago` (UTC−6); GF `date_created`/`payment_date` are UTC. PMPro `startdate`/`enddate`/order timestamps use site-local time, so GMT→local conversion is required.
+
+### Audit B — purchase history inventory (Form 2, 1,762 paid entries)
+
+| Metric | Value |
+|---|---|
+| Paid entries | 1,762 (all have `payment_date`) |
+| Entries with coupon (field 33) | 304 |
+| Purchases within last 90 days (→ active) | 62 |
+| Purchases older than 90 days (→ expired) | 1,700 |
+| Multi-course entries | 79 |
+| Unresolved / guest users | 0 |
+| Refunded entries | 0 |
+| Distinct users | 1,397 |
+| Repeat user+course pairs | 211 |
+
+- Entry coupon codes are **uppercased** (`10THANKS`) vs mixed-case feed codes → case-insensitive resolution required.
+- **5 historical codes have no feed** (deleted coupons): `45OFFEXAMS` (88 uses), `45OFFEXAM` (21), `AW2024` (4), `AW2025` (1), `50OFF` (3). Placeholder expired discount codes must be synthesized so order linkages never break.
+- Coupon application is stored in entry meta `gravityformscoupons_used_coupon_codes` (serialized array) and as a **negative-price line item** in `gform_product_info__` (key `33|{CODE}`, e.g. price −15.90). Per-product name/price/quantity live in the same meta and in `{field}.1/.2/.3` sub-inputs — the authoritative source for order subtotals and discount allocation.
+- `payment_gateway` entry meta = `gravityformsstripe`; `transaction_id` = `pi_…`; `payment_method` sometimes empty, sometimes `pm_…`.
+- Sample students for verification: recent no-coupon entry 6501 (user 663, 2026-11-25, $159, course 546→1864); recent coupon entry 6475 (user 689, 2026-11-16, $143.10 = $159 − 10%, 10THANKS); old entry 5903 (user 458, 2026-07-27, $159 → expired).
+
+### Decisions recorded
+
+- Legacy-ID selector mapping stays the authoritative import binding; the 3-tier name matcher (override map → normalized exact → unique token match) validates every binding, drives the repair pass, and fails loudly on UNMATCHED/AMBIGUOUS — never a silent first-course fallback.
+- Course-bound levels and every discount-code level override get `expiration_number = 90`, `expiration_period = 'Day'`.
+- Historical memberships: `startdate` = original purchase (site-local), `enddate` = +90 days; expired purchases inserted/updated as `status = 'expired'` (no active grant); repeat purchases resolved chronologically — only the latest purchase can be active.
+- Existing 1,634 backfilled rows are reconciled in place (update startdate/enddate/status; older repeats become extra expired rows), never deleted.
+- Orders keyed idempotently by ordermeta `_slms_migrated_gf_entry_id` (+ item index); coupon uses deduped by `(order_id, code_id)`; emails suppressed via `pmpro_email_filter` during import.
+
+### Audits C–G — live PMPro schema & source verification (read-only)
+
+- `wp_pmpro_discount_codes_levels` **has `expiration_number` / `expiration_period` columns** — the 90 Day safeguard is writable. `wp_pmpro_discount_codes` also carries newer `discount_type` / `discount_value` / `apply_to_initial` / `apply_to_recurring` columns (per-level pricing rows remain the mechanism used here).
+- `wp_pmpro_discount_codes_uses`: `id, code_id, user_id, order_id, timestamp`. `wp_pmpro_membership_ordermeta`: `meta_id, pmpro_membership_order_id, meta_key, meta_value`; `add/get/update_pmpro_membership_order_meta()` all exist.
+- `wp_pmpro_membership_orders` columns verified (code, user_id, membership_id, subtotal, tax, total, payment_type, status, gateway, gateway_environment, payment_transaction_id, subscription_transaction_id, timestamp, notes, checkout_id, billing_*).
+- `wp_pmpro_memberships_users`: `id, user_id, membership_id, code_id, initial_payment, billing_amount, cycle_number, cycle_period, billing_limit, trial_amount, trial_limit, status, startdate, enddate, modified`.
+- `MemberOrder` lives at `classes/class.memberorder.php`. `saveOrder()` preserves a pre-set `timestamp`/`datetime` (only defaults to now when both are empty); the importer will still pin the `timestamp` column explicitly after save.
+- `pmpro_changeMembershipLevel()` accepts a custom level array (`membership_id`, `startdate`, `enddate`, …) and inserts those exact dates; multi-select groups keep other levels. Re-assigning an already-held level cancels the old row (`changed`) and inserts a new one.
+- **`pmpro_getMembershipLevelsForUser()` filters only `mu.status = 'active'` — it does NOT check `enddate`.** PMPro relies on its daily cron to flip status. Therefore `SLMS_Access` / `SLMS_PMPro` must add their own enddate guard (WS5), and the reconciler must write `status = 'expired'` explicitly for past purchases. Returned `startdate`/`enddate` are UNIX timestamps derived from the stored site-local wall clock, so expiration comparisons use `strtotime( current_time( 'mysql' ) )` to stay in the same frame.
+
+## Phase 10 implementation — importer & PMPro update (2026-11-30)
+
+Implemented locally, validated, deployed, and **executed on staging — all four write steps complete and verified** (see the sign-off below).
+
+### Migrator (`simple-lms-migrator`)
+
+- New `includes/class-course-matcher.php` (`Course_Matcher`): 3-tier deterministic matcher — explicit override map (slugs/IDs, bundles) → exact normalized title/slug → unique fuzzy-token match (credit-hour numbers must agree; one-edit typo tolerance absorbs `Tatoo` vs `Tattoo`; ties report AMBIGUOUS). Normalization decodes entities, strips price suffixes, and collapses `10-hour/10 hr/10 hrs/10 hours` → `10 hour`. **No first-course fallback exists anywhere.**
+- `PMPro_Levels`:
+  - `analyze()` cross-checks every row against the matcher (`name_match`, `match_review` table); the verified legacy-ID binding stays authoritative, disagreements surface as warnings. Coupon review table (`coupon_review`) shows rule, dates, uses, and the 90 Day override.
+  - Course-bound rows now carry `expiration_number = 90`, `expiration_period = 'Day'` (fingerprint includes them → new plan hash).
+  - Coupons: codes uppercased; case-insensitive idempotency (`UPPER(code)`); `starts` falls back to earliest historical use; archived feeds without an end date get `expires = '2000-01-01'`; **every `discount_codes_levels` row writes 90 Day**; historical codes with no feed (e.g. `45OFFEXAMS`) are synthesized as expired placeholders so order linkages never break.
+  - New `repair_level_courses()` (`REPAIR_PMPRO_LEVELS`): re-evaluates `_slms_course_ids` on every `_slms_migrated_gf_source` level via the matcher, overwrites wrong bindings, enforces 90 Day, re-syncs the reverse lookup; halts on UNMATCHED/AMBIGUOUS unless overridden or acknowledged (acknowledged rows keep their verified binding). Idempotent.
+- New `includes/class-pmpro-orders.php` (`PMPro_Orders`):
+  - `analyze()` — per-entry order plan: user resolution (`created_by` → email field 7), product matching through the shared `matches_entry` seam, subtotals from `{field}.2`, proportional payment allocation across multi-course entries (last item absorbs rounding), coupon from field 33, GMT→site-local purchase dates, `enddate = +90 days`, chronological repeat resolution (only the latest purchase can be active), idempotency via ordermeta `_slms_migrated_gf_entry_id` + `_slms_migrated_gf_item_index`; emits `orders_hash` + review table.
+  - `import_orders()` (`IMPORT_PMPRO_ORDERS`) — batched MemberOrder creation with historical timestamps pinned after `saveOrder()`, ordermeta audit (`_slms_migrated_gf_coupon_code`, `_slms_migrated_gf_discount_amount`), deduped `discount_codes_uses` with historical timestamps, `pmpro_email_filter` suppressed during the run.
+  - `reconcile_memberships()` (`RECONCILE_PMPRO_MEMBERSHIPS`) — idempotent diff per user+level: matches existing rows by startdate, repurposes leftovers (the 1,634 run-time-dated backfill rows), inserts missing historical rows, grants active latest purchases through `pmpro_changeMembershipLevel()` with explicit startdate/enddate (multi-select group intact), expires older repeats; **never deletes rows**; flushes PMPro's per-user level cache.
+- REST: 4 new routes `/pmpro/repair`, `/pmpro/orders-analyze`, `/pmpro/orders-import`, `/pmpro/reconcile` (17 total). Admin UI gains the repair panel and the purchase-history panel (analyze → import orders → reconcile) with confirmation gates.
+
+### Core (`simple-lms`)
+
+- `SLMS_PMPro::level_is_expired()` + guards in `user_level_ids()` and `SLMS_Access::pmpro_course_ids()`: levels whose `enddate` has passed are excluded even while PMPro still reports `status = 'active'` (PMPro core does not check enddate; its cron does). Comparisons stay in the site-local frame via `strtotime( current_time( 'mysql' ) )`. Zero/empty enddates never expire. Certificates and order history remain visible regardless of access.
+- `SLMS_PMPro::order_history()` + `SLMS_Shortcodes` Purchase History tab: in PMPro mode the account renders the order ledger (date, order code, course titles, coupon, paid total, purchase+90-day expiration, Active/Expired/Refunded badge), falling back to course cards when no orders exist. New `simple-lms-orders-table` / `simple-lms-badge` styles in `account.css`.
+- README documents the PMPro integration, 90-day policy, and migrator batches.
+
+### Validation
+
+- Core `php tests/run.php`: **308 assertions** (288 prior + 20 new) covering the enddate guard (numeric/string/zero), expired-level access denial, order history scoping/sorting/coupon/expiration math, and the account ledger rendering.
+- Migrator `php tests/run.php`: **489 assertions** (365 prior + 124 new) covering matcher tiers (exact/hour-variants/price-suffix/typo/hour-conflict/ambiguous/override/no-fallback), repair overwrite + idempotency + blocking + override unblock, archived/synthesized coupons, 90 Day on every code-level override, order allocation/rounding/coupon linkage/historical timestamps/idempotency, reconciliation repurpose/insert/expire/idempotency, and pending-user batch convergence (limit-1 pass leaves exactly the other users pending; re-run reports zero pending).
+- `npm run build` clean in both repos; `php -l` clean for all changed files.
+
+### Pending approval gates (staging writes)
+
+1. ~~Deploy updated core + migrator ZIPs~~ — **done**: core `slms-phase10-core.zip` (423 files, sha256 `ee83363c…3e8c`), migrator `slms-phase10-migrator.zip` (23 files, sha256 `c6f72755…91f8`), hash-verified extraction, `settings_identical: true`, no human gate. Runtime after the 65s OPcache window: new core methods + migrator classes + all 4 new REST routes live.
+2. ~~Read-only dry runs~~ — **done and reviewed** (see below).
+3. ~~`REPAIR_PMPRO_LEVELS`~~ — **done**: 0 binding changes, 10 expiration updates to 90 Day.
+4. ~~`MIGRATE_PMPRO_LEVELS` with `import_coupons`~~ — **done**: 17 codes, 170 code-level rows all 90 Day; `10THANKS` spot check $143.10.
+5. ~~`IMPORT_PMPRO_ORDERS`~~ — **done**: 1,853 orders + 345 coupon uses in 38 verified 50-row batches, 0 failures, 0 emails.
+6. ~~`RECONCILE_PMPRO_MEMBERSHIPS`~~ — **done**: all 1,397 users reconciled (see defect note below); final state 71 active / 1,782 expired.
+7. ~~Verification~~ — **done**: 3 sample students verified, idempotency re-runs are no-ops, zero emails throughout, sign-off recorded below. `access_method` stays **native** — cutover remains a separate gate.
+
+### Staging dry-run results (read-only, reviewed)
+
+- **Defect found & fixed before any write:** `GFAPI::get_feeds()` silently omits archived feeds, so the first analyzer pass missed the archived `LHR66` coupon (16 vs 17). Coupon feeds are now read from the raw `gf_addon_feed` table (JSON meta decoded), including archived rows. Migrator redeployed as `slms-phase10-migrator2.zip` (23 files, sha256 `fe9579c2…3b50`), hash-verified, settings byte-identical. Suites unchanged: core 308 / migrator 483.
+- **Pricing plan** `plan_hash fa4b29ec…0ee1`: 12 rows, 11 course-bound, 0 blocking issues. Name-match review: all 11 course-bound rows MATCHED (9 exact, `Laser Tatoo Removal` and the exam retake via token tier); `Join AALP` correctly UNMATCHED (course-less). All course-bound rows propose 90 Day.
+- **Coupon review:** 17 codes — 11 active feeds, archived `LHR66` (`expires 2000-01-01`), 5 synthesized historical placeholders (`45OFFEXAMS` 88 uses, `45OFFEXAM` 21, `AW2024` 4, `AW2025` 1, `50OFF` 3; all `expires 2000-01-01`, starts = earliest historical use). Every code-level override proposes 90 Day.
+- **Purchase-history plan** `orders_hash fda7d351…3be3`: 1,762 paid entries → **1,853 order items** (91 multi-course splits), 345 coupon items, **71 active / 1,782 expired**, 210 repeat user+level pairs, 1,634 membership groups, **0 unresolved users**, 1 unmatched entry (6411, the deliberately-unimported retake level — expected).
+- Spot checks: entry 6501 (user 663) $159 no coupon, purchased 2026-11-25 13:55:30 local, expires 2027-02-23, active; entry 6475 (user 689) $143.10 with `10THANKS`, active; entry 6484 (user 670) split into levels 2+8 with proportional allocation. GMT→America/Chicago conversion verified (19:55:30 UTC → 13:55:30 local).
+
+### Phase 10 staging execution — SIGN-OFF (2026-11-30, all gates approved by user)
+
+All four write steps executed against the reviewed hashes (`plan_hash fa4b29ec…0ee1`, `orders_hash fda7d351…3be3`), each verified before the next. **Zero emails sent or held across every batch** (Novamira journal + `pmpro_email_filter` suppression).
+
+| Step | Result |
+|---|---|
+| 1. `REPAIR_PMPRO_LEVELS` | 0 binding changes (already correct), **10 levels → 90 Day** |
+| 2. Coupon import | **17 codes** (11 active feeds + archived `LHR66` + 5 synthesized), **170 code-level rows all 90 Day** |
+| 3. `IMPORT_PMPRO_ORDERS` | **1,853 orders + 345 coupon uses**, 38 batches, 0 failures |
+| 4. `RECONCILE_PMPRO_MEMBERSHIPS` | **1,397 users reconciled**: 1,634 backfill rows repurposed to purchase dates + 219 historical rows inserted = **1,853 rows: 71 active / 1,782 expired** |
+
+**Defect found & fixed mid-run (reconcile batching):** the first reconcile loop sliced the first 50 user IDs on every call with no pending filter, so after batch 1 (50 users, 32 inserts, 67 updates) the remaining 34 iterations were no-ops on the same users (`users_remaining` stuck at 1,347). Fix: `PMPro_Orders::group_needs_changes()` dry-diff mirrors `reconcile_group()` without writing, and only users whose rows still differ enter the batch pool. Regression tests added (migrator suite 483 → **489 assertions**). Redeployed as `slms-phase10-migrator3.zip` (23 files, sha256 `dd5b36be…4be7`; `class-pmpro-orders.php` sha256 `94480013…7177` verified identical on server), settings byte-identical, 65s OPcache wait. The fixed loop then converged in **27 batches** (1,347 users, 187 inserts, 1,567 updates, 0 errors, 0 emails), ending `users_remaining: 0`.
+
+**Read-only verification (all expectations met):**
+
+- Totals: orders **1,853**, coupon uses **345**, membership rows **1,853** = **71 active + 1,782 expired** — exactly the dry-run prediction.
+- **0 active rows with zero/backfill-run-time dates** (`startdate >= 2026-11-30 14:00` check).
+- Student **663** (recent, no coupon): orders `SLMSGF6501` $159 (2026-11-25) + `SLMSGF2588` $159 (2024-10-20); rows expired 2024-10-20→2025-01-18 and **active 2026-11-25→2027-02-23**; `user_level_ids [2]` → course `[1864]`; 2 order-history rows.
+- Student **689** (recent, coupon): `SLMSGF6475` **$143.10** with `10THANKS` use linked; active 2026-11-16→2027-02-14; older purchase expired.
+- Student **458** (old): both purchases expired (latest 2026-07-27→2026-10-25); `active_levels []`, `pmpro_courses []` — **expired access locks correctly while both orders stay visible in history**.
+- Hashes stable after all writes (`plan_hash_stable: true`, `orders_hash_stable: true`), `orders_to_create: 0`, `orders_existing: 1,853`.
+- `access_method` remains **native** — no cutover performed.
+
+**Idempotency no-op re-runs (post-completion):** `IMPORT_PMPRO_ORDERS` → `orders_created 0`, `coupon_uses_created 0`, `pending_total 0`; `RECONCILE_PMPRO_MEMBERSHIPS` → `users_total 0`, `users_processed 0`, rows 0/0/0. Both succeeded with 0 emails.
+
+Phase 10 staging scope is **complete**. Still pending from earlier gates: Stripe API keys + end-to-end checkout test, the retake/AALP level decisions (entry 6411 remains the single unmatched item), and the separately-approved `access_method` cutover.
+
 ## Exact next task
 
 Cleanup and `SLMS` prefixing are complete locally and on staging (218 local assertions; staging runtime/E2E smoke passed; settings untouched in legacy mode). Local changes are uncommitted — commit when ready. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`), a real-browser wp-admin/Settings/Builder session check, shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule.

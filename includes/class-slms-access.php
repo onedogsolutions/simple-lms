@@ -309,6 +309,11 @@ final class SLMS_Access {
 		}
 		$course_ids = array();
 		foreach ( (array) pmpro_getMembershipLevelsForUser( $user_id ) as $level ) {
+			// PMPro filters only status='active'; expired enddates must not unlock
+			// courses while historical orders and certificates stay visible.
+			if ( SLMS_PMPro::level_is_expired( $level ) ) {
+				continue;
+			}
 			$level_id   = is_object( $level ) ? absint( $level->id ?? $level->ID ?? 0 ) : absint( $level );
 			$course_ids = array_merge( $course_ids, SLMS_PMPro::level_course_ids( $level_id ) );
 		}
