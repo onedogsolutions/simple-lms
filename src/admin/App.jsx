@@ -1,93 +1,167 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CurriculumBuilder from './CurriculumBuilder.jsx';
 
-const groups = [
-  {
-    title: 'Content and progress',
-    fields: [
-      ['completed_lessons_meta', 'Completed lessons meta key', 'text'],
-      ['completed_courses_meta', 'Completed courses meta key', 'text'],
-      ['verified_courses_meta', 'Verified courses meta key', 'text'],
-    ],
-  },
-  {
-    title: 'Access',
-    fields: [
-      ['access_method', 'Access method', 'select', ['native', 'woocommerce', 'pmpro', 'logged_in']],
-      ['woocommerce_course_meta', 'WooCommerce course meta key', 'text'],
-      ['pmpro_course_meta', 'PMPro course meta key', 'text'],
-    ],
-  },
-  {
-    title: 'Video tracking',
-    fields: [
-      ['tracking_enabled', 'Enable completion tracking', 'checkbox'],
-      ['presto_event', 'Presto completion event', 'text'],
-    ],
-  },
-  {
-    title: 'Verification and certificates',
-    fields: [
-      ['verification_page_id', 'Verification page ID', 'number'],
-      ['verification_form_id', 'Verification form ID', 'number'],
-      ['course_field_id', 'Course URL field ID', 'text'],
-      ['course_title_field_id', 'Course title field ID', 'text'],
-      ['user_name_field_id', 'Name field ID', 'text'],
-      ['user_name_first_field_id', 'First name input ID', 'text'],
-      ['user_name_last_field_id', 'Last name input ID', 'text'],
-      ['user_email_field_id', 'Email field ID', 'text'],
-      ['state_field_id', 'State field ID', 'text'],
-      ['completion_date_field_id', 'Completion date field ID', 'text'],
-      ['pdf_template_id', 'Gravity PDF template post ID', 'number'],
-      ['pdf_template_slug', 'Gravity PDF template slug', 'text'],
-      ['account_page_id', 'Account page ID', 'number'],
-    ],
-  },
-];
+const TABS = ['general', 'integrations', 'advanced'];
 
-function Field({ definition, value, onChange }) {
-  const [key, label, type, options] = definition;
-  const id = `simple-lms-${key}`;
+const TAB_FIELDS = {
+  general: [
+    'account_page_id', 'access_method', 'verification_provider', 'certificate_provider',
+    'enable_native_quizzes', 'enable_native_certificates',
+  ],
+  integrations: [
+    'presto_video_placement', 'presto_auto_complete', 'tracking_enabled',
+    'verification_page_id', 'verification_form_id', 'pdf_template_id',
+  ],
+  advanced: [
+    'enable_legacy_cpt_override', 'course_post_type', 'lesson_post_type',
+    'presto_event', 'course_field_id', 'pdf_template_slug', 'course_title_field_id',
+    'user_name_field_id', 'user_name_first_field_id', 'user_name_last_field_id',
+    'user_email_field_id', 'state_field_id', 'completion_date_field_id',
+    'woocommerce_course_meta', 'pmpro_course_meta',
+    'completed_lessons_meta', 'completed_courses_meta', 'verified_courses_meta',
+  ],
+};
 
-  if (type === 'checkbox') {
-    return (
-      <label htmlFor={id} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <input
-          id={id}
-          type="checkbox"
-          checked={Boolean(value)}
-          onChange={(event) => onChange(key, event.target.checked)}
-          className="mt-1 h-4 w-4 accent-[#011638]"
-        />
-        <span className="text-sm font-medium text-slate-700">{label}</span>
-      </label>
-    );
-  }
+const inputClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#011638] focus:ring-2 focus:ring-[#b7c3f3]';
+
+function Field({ label, hint, children }) {
+  return (
+    <label className="block space-y-2">
+      <span className="text-sm font-medium text-slate-700">{label}</span>
+      {children}
+      {hint && <span className="block text-xs text-slate-500">{hint}</span>}
+    </label>
+  );
+}
+
+function TextInput({ value, onChange, type = 'text' }) {
+  return (
+    <input
+      type={type}
+      value={value ?? ''}
+      onChange={(event) => onChange(type === 'number' ? Number(event.target.value) : event.target.value)}
+      className={inputClass}
+    />
+  );
+}
+
+function SelectInput({ value, onChange, options }) {
+  return (
+    <select value={value ?? ''} onChange={(event) => onChange(event.target.value)} className={inputClass}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value} disabled={option.disabled}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function Toggle({ label, hint, checked, onChange }) {
+  return (
+    <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-1 h-4 w-4 accent-[#011638]"
+      />
+      <span>
+        <span className="block text-sm font-medium text-slate-700">{label}</span>
+        {hint && <span className="mt-1 block text-xs text-slate-500">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
+function SearchSelect({ value, options, onChange, placeholder, allowManual = false }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const rootRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function onDocumentClick(event) {
+      // Shadow DOM retargets the event to the host, so check the composed path.
+      const path = event.composedPath();
+      if (rootRef.current && !path.includes(rootRef.current)) setOpen(false);
+    }
+    document.addEventListener('click', onDocumentClick);
+    return () => document.removeEventListener('click', onDocumentClick);
+  }, [open]);
+
+  const selected = options.find((option) => Number(option.id) === Number(value));
+  const filtered = options.filter((option) => option.title.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
-    <label htmlFor={id} className="block space-y-2">
-      <span className="text-sm font-medium text-slate-700">{label}</span>
-      {type === 'select' ? (
-        <select
-          id={id}
-          value={value ?? ''}
-          onChange={(event) => onChange(key, event.target.value)}
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#011638] focus:ring-2 focus:ring-[#b7c3f3]"
-        >
-          {options.map((option) => (
-            <option key={option} value={option}>{option}</option>
-          ))}
-        </select>
-      ) : (
-        <input
-          id={id}
-          type={type}
-          value={value ?? ''}
-          onChange={(event) => onChange(key, type === 'number' ? Number(event.target.value) : event.target.value)}
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#011638] focus:ring-2 focus:ring-[#b7c3f3]"
-        />
+    <div ref={rootRef} className="relative">
+      <button type="button" onClick={() => setOpen((current) => !current)} className={`${inputClass} text-left`}>
+        {selected ? `${selected.title} (#${selected.id})` : (Number(value) > 0 ? `ID ${value}` : placeholder)}
+      </button>
+      {open && (
+        <div className="absolute z-20 mt-1 w-full rounded-lg border border-slate-200 bg-white shadow-lg">
+          <input
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search…"
+            className="w-full border-b border-slate-100 px-3 py-2 text-sm outline-none"
+          />
+          <ul className="max-h-48 overflow-auto">
+            {filtered.map((option) => (
+              <li key={option.id}>
+                <button
+                  type="button"
+                  onClick={() => { onChange(Number(option.id)); setOpen(false); setQuery(''); }}
+                  className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  {option.title} <span className="text-slate-400">#{option.id}</span>
+                </button>
+              </li>
+            ))}
+            {filtered.length === 0 && <li className="px-3 py-2 text-sm text-slate-500">No matches.</li>}
+          </ul>
+          {allowManual && (
+            <div className="flex items-center gap-2 border-t border-slate-100 p-2">
+              <span className="text-xs text-slate-500">Manual ID</span>
+              <input
+                type="number"
+                defaultValue={Number(value) || ''}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    onChange(Number(event.currentTarget.value) || 0);
+                    setOpen(false);
+                  }
+                }}
+                className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
+              />
+              <span className="text-xs text-slate-400">Press Enter to apply</span>
+            </div>
+          )}
+        </div>
       )}
-    </label>
+    </div>
+  );
+}
+
+function Card({ title, badge, children }) {
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[#011638]">{title}</h2>
+        {badge}
+      </div>
+      <div className="mt-5 space-y-5">{children}</div>
+    </section>
+  );
+}
+
+function StatusBadge({ active, activeLabel = 'Active', inactiveLabel = 'Not Installed' }) {
+  return (
+    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${active ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-500 ring-1 ring-slate-200'}`}>
+      {active ? activeLabel : inactiveLabel}
+    </span>
   );
 }
 
@@ -101,16 +175,17 @@ function SystemStatus({ system }) {
     ['Course post type', system.course_post_type],
     ['Lesson post type', system.lesson_post_type],
     ['Enrollment meta', system.enrollment_meta],
-    ['Presto Player', system.presto_player || 'Not detected'],
+    ['Video player', system.presto_player || 'Not detected'],
     ['Gravity Forms', system.gravity_forms || 'Not detected'],
     ['Gravity PDF', system.gravity_pdf ? 'Active' : 'Not detected'],
+    ['WooCommerce', system.woocommerce ? 'Active' : 'Not detected'],
+    ['PMPro', system.pmpro ? 'Active' : 'Not detected'],
     ['REST namespace', system.namespace],
   ];
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h2 className="text-lg font-semibold text-[#011638]">System status</h2>
-      <dl className="mt-5 divide-y divide-slate-100">
+    <Card title="System status">
+      <dl className="divide-y divide-slate-100">
         {rows.map(([label, value]) => (
           <div key={label} className="grid gap-1 py-3 sm:grid-cols-3">
             <dt className="text-sm font-medium text-slate-500">{label}</dt>
@@ -118,17 +193,33 @@ function SystemStatus({ system }) {
           </div>
         ))}
       </dl>
-    </section>
+    </Card>
   );
 }
 
+function tabFromHash() {
+  const hash = window.location.hash.replace('#', '');
+  if (hash === 'curriculum') return 'curriculum';
+  return TABS.includes(hash) ? hash : 'general';
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState('general');
-  const [settings, setSettings] = useState(null);
+  const [activeTab, setActiveTab] = useState(tabFromHash);
+  const [formState, setFormState] = useState(null);
   const [system, setSystem] = useState(null);
+  const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
+  const savedRef = useRef({});
+
+  useEffect(() => {
+    function onHashChange() {
+      setActiveTab(tabFromHash());
+    }
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,8 +231,10 @@ export default function App() {
       .then(async (response) => {
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.message || 'Settings could not be loaded.');
-        setSettings(payload.settings);
-        setSystem(payload.system);
+        setFormState(payload.settings);
+        savedRef.current = payload.settings;
+        setSystem(payload.system || payload.status);
+        setMeta(payload.meta || null);
       })
       .catch((error) => {
         if (error.name !== 'AbortError') setMessage(error.message);
@@ -150,10 +243,24 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
+  function switchTab(tab) {
+    setActiveTab(tab);
+    window.history.replaceState(null, '', `#${tab}`);
+  }
+
   function updateField(key, value) {
-    setSettings((current) => ({ ...current, [key]: value }));
+    setFormState((current) => ({ ...current, [key]: value }));
     setMessage('');
   }
+
+  const dirtyTabs = useMemo(() => {
+    if (!formState) return {};
+    const dirty = {};
+    for (const tab of TABS) {
+      dirty[tab] = TAB_FIELDS[tab].some((key) => String(formState[key] ?? '') !== String(savedRef.current[key] ?? ''));
+    }
+    return dirty;
+  }, [formState]);
 
   async function saveSettings(event) {
     event.preventDefault();
@@ -167,12 +274,14 @@ export default function App() {
           'Content-Type': 'application/json',
           'X-WP-Nonce': window.simpleLMSAdmin.nonce,
         },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(formState),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.message || 'Settings could not be saved.');
-      setSettings(payload.settings);
-      setSystem(payload.system);
+      setFormState(payload.settings);
+      savedRef.current = payload.settings;
+      setSystem(payload.system || payload.status);
+      setMeta(payload.meta || null);
       setMessage('Settings saved.');
     } catch (error) {
       setMessage(error.message);
@@ -185,6 +294,12 @@ export default function App() {
     return <div className="p-6 text-sm text-slate-500">Loading SimpleLMS…</div>;
   }
 
+  const pages = meta?.pages || [];
+  const forms = meta?.forms || [];
+  const templatePosts = meta?.pdf_template_posts || [];
+  const legacyGravityActive = Boolean(system?.gravity_forms || system?.gravity_pdf);
+  const overrideUnlocked = Boolean(formState?.enable_legacy_cpt_override);
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -195,27 +310,19 @@ export default function App() {
         <div className="flex gap-2 rounded-xl bg-white p-1 shadow-sm ring-1 ring-slate-200">
           <button
             type="button"
-            onClick={() => setActiveTab('general')}
-            aria-pressed={activeTab === 'general'}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'general' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+            onClick={() => switchTab('general')}
+            aria-pressed={activeTab !== 'curriculum'}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab !== 'curriculum' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
           >
-            General Settings
+            Settings
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('curriculum')}
+            onClick={() => switchTab('curriculum')}
             aria-pressed={activeTab === 'curriculum'}
             className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'curriculum' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             Curriculum Builder
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('status')}
-            aria-pressed={activeTab === 'status'}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'status' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
-          >
-            System Status
           </button>
         </div>
       </header>
@@ -228,25 +335,276 @@ export default function App() {
 
       {activeTab === 'curriculum' ? (
         <CurriculumBuilder />
-      ) : activeTab === 'status' ? (
-        <SystemStatus system={system} />
-      ) : settings ? (
+      ) : formState ? (
         <form onSubmit={saveSettings} className="space-y-6">
-          {groups.map((group) => (
-            <section key={group.title} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-lg font-semibold text-[#011638]">{group.title}</h2>
-              <div className="mt-5 grid gap-5 md:grid-cols-2">
-                {group.fields.map((definition) => (
-                  <Field
-                    key={definition[0]}
-                    definition={definition}
-                    value={settings[definition[0]]}
-                    onChange={updateField}
+          <nav className="flex gap-2 rounded-xl bg-white p-1 shadow-sm ring-1 ring-slate-200" aria-label="Settings sections">
+            {TABS.map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => switchTab(tab)}
+                aria-pressed={activeTab === tab}
+                className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium capitalize ${activeTab === tab ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+              >
+                {tab}
+                {dirtyTabs[tab] && <span className="h-2 w-2 rounded-full bg-[#ec2991]" aria-label="Unsaved changes" />}
+              </button>
+            ))}
+          </nav>
+
+          {activeTab === 'general' && (
+            <div className="space-y-6">
+              <Card title="General">
+                <div className="grid gap-5 md:grid-cols-2">
+                  <Field label="Student Account Page" hint="Where learners manage their profile and certificates.">
+                    <SearchSelect
+                      value={formState.account_page_id}
+                      options={pages}
+                      onChange={(value) => updateField('account_page_id', value)}
+                      placeholder="Select a page…"
+                    />
+                  </Field>
+                  <Field label="Access Control Mode" hint="How course access is granted to learners.">
+                    <SelectInput
+                      value={formState.access_method}
+                      onChange={(value) => updateField('access_method', value)}
+                      options={[
+                        { value: 'native', label: 'Native enrollment' },
+                        { value: 'woocommerce', label: 'WooCommerce purchases' },
+                        { value: 'pmpro', label: 'PMPro membership levels' },
+                        { value: 'logged_in', label: 'Any logged-in user' },
+                      ]}
+                    />
+                  </Field>
+                  <Field label="Course Verification Mode" hint="Native quizzes arrive in a future release.">
+                    <SelectInput
+                      value={formState.verification_provider}
+                      onChange={(value) => updateField('verification_provider', value)}
+                      options={[
+                        { value: 'gravity_forms', label: 'Gravity Forms (legacy)' },
+                        { value: 'native_quiz', label: 'Native Quiz (coming soon)', disabled: !formState.enable_native_quizzes },
+                      ]}
+                    />
+                  </Field>
+                  <Field label="Certificate Engine" hint="Native certificates arrive in a future release.">
+                    <SelectInput
+                      value={formState.certificate_provider}
+                      onChange={(value) => updateField('certificate_provider', value)}
+                      options={[
+                        { value: 'gravity_pdf', label: 'Gravity PDF (legacy)' },
+                        { value: 'native_certificate', label: 'Native Certificate (coming soon)', disabled: !formState.enable_native_certificates },
+                      ]}
+                    />
+                  </Field>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Toggle
+                    label="Enable native quizzes"
+                    hint="Keeps the in-progress native quiz module dark until it is ready."
+                    checked={formState.enable_native_quizzes}
+                    onChange={(value) => updateField('enable_native_quizzes', value)}
                   />
-                ))}
-              </div>
-            </section>
-          ))}
+                  <Toggle
+                    label="Enable native certificates"
+                    hint="Keeps the in-progress native certificate module dark until it is ready."
+                    checked={formState.enable_native_certificates}
+                    onChange={(value) => updateField('enable_native_certificates', value)}
+                  />
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {activeTab === 'integrations' && (
+            <div className="space-y-6">
+              <Card
+                title="Video Player"
+                badge={<StatusBadge active={Boolean(system?.presto_player)} activeLabel={system?.presto_player ? `Active · v${system.presto_player}` : 'Active'} />}
+              >
+                <div className="grid gap-5 md:grid-cols-2">
+                  <Field label="Video Placement" hint="Where the assigned video renders on a lesson.">
+                    <SelectInput
+                      value={formState.presto_video_placement}
+                      onChange={(value) => updateField('presto_video_placement', value)}
+                      options={[
+                        { value: 'above', label: 'Above lesson content' },
+                        { value: 'below', label: 'Below lesson content' },
+                        { value: 'manual', label: 'Manual (no auto-injection)' },
+                      ]}
+                    />
+                  </Field>
+                  <div className="space-y-4">
+                    <Toggle
+                      label="Auto-complete on video end"
+                      hint="Marks the lesson complete when the configured completion event fires."
+                      checked={formState.presto_auto_complete}
+                      onChange={(value) => updateField('presto_auto_complete', value)}
+                    />
+                    <Toggle
+                      label="Enable completion tracking"
+                      hint="Loads the frontend progress tracker on lesson pages."
+                      checked={formState.tracking_enabled}
+                      onChange={(value) => updateField('tracking_enabled', value)}
+                    />
+                  </div>
+                </div>
+              </Card>
+
+              {legacyGravityActive ? (
+                <Card
+                  title="Gravity Forms & Gravity PDF"
+                  badge={<StatusBadge active activeLabel={system?.gravity_forms ? `GF v${system.gravity_forms}${system?.gravity_pdf ? ' · PDF active' : ''}` : 'Gravity PDF active'} />}
+                >
+                  {meta?.gravity_pdf_mismatch && (
+                    <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                      <strong className="font-semibold">Certificate template mismatch.</strong>{' '}
+                      {(meta.gravity_pdf_mismatch_reasons || []).includes('template_post_missing') && 'The saved Gravity PDF template post ID does not exist on this site. '}
+                      {(meta.gravity_pdf_mismatch_reasons || []).includes('slug_not_in_active_configs') && 'The saved template slug is not used by any active PDF configuration on the verification form. '}
+                      Check the template ID and slug against the live Gravity PDF settings before issuing certificates.
+                    </div>
+                  )}
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <Field label="Verification Page" hint="Page that hosts the certificate verification form.">
+                      <SearchSelect
+                        value={formState.verification_page_id}
+                        options={pages}
+                        onChange={(value) => updateField('verification_page_id', value)}
+                        placeholder="Select a page…"
+                      />
+                    </Field>
+                    <Field label="Verification Form" hint="Gravity Form that records course verification.">
+                      <SearchSelect
+                        value={formState.verification_form_id}
+                        options={forms}
+                        onChange={(value) => updateField('verification_form_id', value)}
+                        placeholder="Select a form…"
+                        allowManual
+                      />
+                    </Field>
+                    <Field label="Certificate PDF Template" hint="Template post used for certificate generation.">
+                      <SearchSelect
+                        value={formState.pdf_template_id}
+                        options={templatePosts}
+                        onChange={(value) => updateField('pdf_template_id', value)}
+                        placeholder="Select a template…"
+                        allowManual
+                      />
+                    </Field>
+                  </div>
+                </Card>
+              ) : (
+                <Card title="Gravity Forms & Gravity PDF" badge={<StatusBadge active={false} inactiveLabel="Not detected" />}>
+                  <p className="text-sm text-slate-500">Legacy Gravity integrations are not active. The fields below stay available for sites that still use them.</p>
+                </Card>
+              )}
+
+              <Card title="WooCommerce / PMPro">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium text-slate-700">WooCommerce adapter</span>
+                      <StatusBadge active={Boolean(system?.woocommerce)} />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">Product / variation meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.woocommerce_course_meta}</code></p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium text-slate-700">PMPro adapter</span>
+                      <StatusBadge active={Boolean(system?.pmpro)} />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">Membership level meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.pmpro_course_meta}</code></p>
+                  </div>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {activeTab === 'advanced' && (
+            <div className="space-y-6">
+              <Card title="Legacy CPT Mapping">
+                {overrideUnlocked && (
+                  <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                    <strong className="font-semibold">Override unlocked.</strong> Custom post type slugs are editable. Only change these for legacy migrations; the native schema expects <code>slms_course</code> and <code>slms_lesson</code>.
+                  </div>
+                )}
+                <Toggle
+                  label="Unlock legacy CPT override"
+                  hint="Locked by default. Enables editing of the course and lesson post type slugs."
+                  checked={formState.enable_legacy_cpt_override}
+                  onChange={(value) => updateField('enable_legacy_cpt_override', value)}
+                />
+                <div className="grid gap-5 md:grid-cols-2">
+                  <Field label="Course Post Type">
+                    {overrideUnlocked ? (
+                      <TextInput value={formState.course_post_type} onChange={(value) => updateField('course_post_type', value)} />
+                    ) : (
+                      <span className="inline-block rounded-full bg-slate-100 px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200">{formState.course_post_type}</span>
+                    )}
+                  </Field>
+                  <Field label="Lesson Post Type">
+                    {overrideUnlocked ? (
+                      <TextInput value={formState.lesson_post_type} onChange={(value) => updateField('lesson_post_type', value)} />
+                    ) : (
+                      <span className="inline-block rounded-full bg-slate-100 px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200">{formState.lesson_post_type}</span>
+                    )}
+                  </Field>
+                </div>
+              </Card>
+
+              <Card title="Technical Plumbing">
+                <div className="grid gap-5 md:grid-cols-2">
+                  <Field label="Video Completion Event" hint="DOM event emitted by the player when a video ends.">
+                    <TextInput value={formState.presto_event} onChange={(value) => updateField('presto_event', value)} />
+                  </Field>
+                  <Field label="Course URL Field ID" hint="Gravity Forms field that carries the course URL.">
+                    <TextInput value={formState.course_field_id} onChange={(value) => updateField('course_field_id', value)} />
+                  </Field>
+                  <Field label="Gravity PDF Template Slug">
+                    <TextInput value={formState.pdf_template_slug} onChange={(value) => updateField('pdf_template_slug', value)} />
+                  </Field>
+                  <Field label="Course Title Field ID">
+                    <TextInput value={formState.course_title_field_id} onChange={(value) => updateField('course_title_field_id', value)} />
+                  </Field>
+                  <Field label="Name Field ID">
+                    <TextInput value={formState.user_name_field_id} onChange={(value) => updateField('user_name_field_id', value)} />
+                  </Field>
+                  <Field label="First Name Input ID">
+                    <TextInput value={formState.user_name_first_field_id} onChange={(value) => updateField('user_name_first_field_id', value)} />
+                  </Field>
+                  <Field label="Last Name Input ID">
+                    <TextInput value={formState.user_name_last_field_id} onChange={(value) => updateField('user_name_last_field_id', value)} />
+                  </Field>
+                  <Field label="Email Field ID">
+                    <TextInput value={formState.user_email_field_id} onChange={(value) => updateField('user_email_field_id', value)} />
+                  </Field>
+                  <Field label="State Field ID">
+                    <TextInput value={formState.state_field_id} onChange={(value) => updateField('state_field_id', value)} />
+                  </Field>
+                  <Field label="Completion Date Field ID">
+                    <TextInput value={formState.completion_date_field_id} onChange={(value) => updateField('completion_date_field_id', value)} />
+                  </Field>
+                  <Field label="WooCommerce Course Meta Key">
+                    <TextInput value={formState.woocommerce_course_meta} onChange={(value) => updateField('woocommerce_course_meta', value)} />
+                  </Field>
+                  <Field label="PMPro Course Meta Key">
+                    <TextInput value={formState.pmpro_course_meta} onChange={(value) => updateField('pmpro_course_meta', value)} />
+                  </Field>
+                  <Field label="Completed Lessons Meta Key">
+                    <TextInput value={formState.completed_lessons_meta} onChange={(value) => updateField('completed_lessons_meta', value)} />
+                  </Field>
+                  <Field label="Completed Courses Meta Key">
+                    <TextInput value={formState.completed_courses_meta} onChange={(value) => updateField('completed_courses_meta', value)} />
+                  </Field>
+                  <Field label="Verified Courses Meta Key">
+                    <TextInput value={formState.verified_courses_meta} onChange={(value) => updateField('verified_courses_meta', value)} />
+                  </Field>
+                </div>
+              </Card>
+
+              <SystemStatus system={system} />
+            </div>
+          )}
+
           <div className="flex items-center gap-4">
             <button
               type="submit"
@@ -255,7 +613,7 @@ export default function App() {
             >
               {saving ? 'Saving…' : 'Save Settings'}
             </button>
-            <span className="text-xs text-slate-500">Stored in simple_lms_settings</span>
+            <span className="text-xs text-slate-500">Stored in simple_lms_settings · saving one tab preserves the others</span>
           </div>
         </form>
       ) : (

@@ -16,16 +16,17 @@ export default defineConfig({
     rollupOptions: {
       input: {
         admin: resolve(root, 'src/admin/main.jsx'),
+        'lesson-video': resolve(root, 'src/admin/lesson-video.jsx'),
         'player-tracker': resolve(root, 'src/frontend/player-tracker.js'),
         account: resolve(root, 'src/frontend/account.js'),
       },
       output: {
         entryFileNames: (chunk) =>
-          chunk.name === 'admin'
+          chunk.name === 'admin' || chunk.name === 'lesson-video'
             ? 'admin/[name].js'
             : 'frontend/[name].js',
         assetFileNames: (asset) =>
-          asset.name?.startsWith('admin')
+          asset.name?.startsWith('admin') || asset.name?.startsWith('lesson-video')
             ? 'admin/[name][extname]'
             : 'frontend/[name][extname]',
       },

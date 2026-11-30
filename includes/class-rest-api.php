@@ -88,6 +88,21 @@ final class Rest_API {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/videos',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( self::class, 'videos' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'edit_posts' ),
+				'args'                => array(
+					'search'   => array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ),
+					'per_page' => array( 'type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 100 ),
+					'page'     => array( 'type' => 'integer', 'default' => 1, 'minimum' => 1 ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/courses/(?P<id>\d+)/lessons',
 			array(
 				'methods'             => \WP_REST_Server::CREATABLE,
@@ -147,7 +162,7 @@ final class Rest_API {
 				'course_id'        => $course_id,
 				'progress'         => $progress,
 				'next_step_url'    => Progress::get_next_step_url( $course_id, $lesson_id, $user_id ),
-				'verification_url' => $progress['complete'] ? Gravity_Forms::verification_url( $course_id ) : '',
+				'verification_url' => $progress['complete'] ? Providers::verification_url( $course_id ) : '',
 			),
 			200
 		);
@@ -212,6 +227,67 @@ final class Rest_API {
 	}
 
 	/**
+	 * Search the video library for the lesson video picker.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response
+	 */
+	public static function videos( \WP_REST_Request $request ): \WP_REST_Response {
+		$per_page = max( 1, (int) $request->get_param( 'per_page' ) );
+		$page     = max( 1, (int) $request->get_param( 'page' ) );
+
+		if ( ! post_type_exists( 'pp_video_block' ) ) {
+			return new \WP_REST_Response(
+				array(
+					'videos'        => array(),
+					'presto_active' => false,
+					'total'         => 0,
+					'page'          => $page,
+					'per_page'      => $per_page,
+				),
+				200
+			);
+		}
+
+		$query = array(
+			'post_type'   => 'pp_video_block',
+			'post_status' => array( 'publish', 'draft', 'pending', 'private' ),
+			's'           => (string) $request->get_param( 'search' ),
+			'orderby'     => array( 'title' => 'ASC' ),
+		);
+
+		$total = count( get_posts( array_merge( $query, array( 'posts_per_page' => -1, 'fields' => 'ids' ) ) ) );
+		$posts = get_posts(
+			array_merge(
+				$query,
+				array(
+					'posts_per_page' => $per_page,
+					'offset'         => ( $page - 1 ) * $per_page,
+				)
+			)
+		);
+		$items = array_map(
+			static fn( \WP_Post $post ): array => array(
+				'id'     => $post->ID,
+				'title'  => get_the_title( $post ),
+				'status' => $post->post_status,
+			),
+			$posts
+		);
+
+		return new \WP_REST_Response(
+			array(
+				'videos'        => $items,
+				'presto_active' => true,
+				'total'         => $total,
+				'page'          => $page,
+				'per_page'      => $per_page,
+			),
+			200
+		);
+	}
+
+	/**
 	 * Save a course's ordered canonical lesson list.
 	 *
 	 * @param \WP_REST_Request $request REST request.
@@ -242,10 +318,14 @@ final class Rest_API {
 	 * @return \WP_REST_Response
 	 */
 	public static function get_settings(): \WP_REST_Response {
+		$system = self::system_status();
+
 		return new \WP_REST_Response(
 			array(
 				'settings' => Settings::all(),
-				'system'   => self::system_status(),
+				'system'   => $system,
+				'status'   => $system,
+				'meta'     => self::settings_meta(),
 			),
 			200
 		);
@@ -259,14 +339,106 @@ final class Rest_API {
 	 */
 	public static function update_settings( \WP_REST_Request $request ): \WP_REST_Response {
 		$settings = Settings::update( (array) $request->get_params() );
+		$system   = self::system_status();
 
 		return new \WP_REST_Response(
 			array(
 				'settings' => $settings,
-				'system'   => self::system_status(),
+				'system'   => $system,
+				'status'   => $system,
+				'meta'     => self::settings_meta(),
 			),
 			200
 		);
+	}
+
+	/**
+	 * Build the additive picker metadata and integration diagnostics.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function settings_meta(): array {
+		$pages = get_posts(
+			array(
+				'post_type'      => 'page',
+				'post_status'    => 'publish',
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+
+		$meta = array(
+			'pages'                       => array_map(
+				static fn( \WP_Post $page ): array => array(
+					'id'    => $page->ID,
+					'title' => get_the_title( $page ),
+				),
+				$pages
+			),
+			'forms'                       => array(),
+			'pdf_templates'               => array(),
+			'pdf_template_posts'          => array(),
+			'gravity_pdf_mismatch'        => false,
+			'gravity_pdf_mismatch_reasons' => array(),
+			'presto_player'               => post_type_exists( 'pp_video_block' ),
+		);
+
+		if ( class_exists( 'GFAPI' ) && method_exists( 'GFAPI', 'get_forms' ) ) {
+			$forms = \GFAPI::get_forms();
+			if ( is_array( $forms ) ) {
+				foreach ( $forms as $form ) {
+					$meta['forms'][] = array(
+						'id'    => absint( $form['id'] ?? 0 ),
+						'title' => (string) ( $form['title'] ?? '' ),
+					);
+				}
+			}
+
+			$form_id = absint( Settings::get( 'verification_form_id', 0 ) );
+			$form    = $form_id > 0 ? \GFAPI::get_form( $form_id ) : null;
+			if ( is_array( $form ) ) {
+				$templates = array();
+				foreach ( (array) ( $form['gfpdf_form_settings'] ?? array() ) as $config ) {
+					if ( empty( $config['active'] ) ) {
+						continue;
+					}
+					$template = (string) ( $config['template'] ?? '' );
+					if ( '' !== $template ) {
+						$templates[] = $template;
+					}
+				}
+				$meta['pdf_templates'] = array_values( array_unique( $templates ) );
+			}
+		}
+
+		$template_posts = get_posts(
+			array(
+				'post_type'      => 'pdf_template',
+				'post_status'    => 'any',
+				'posts_per_page' => 50,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+		foreach ( $template_posts as $template_post ) {
+			$meta['pdf_template_posts'][] = array(
+				'id'    => $template_post->ID,
+				'title' => get_the_title( $template_post ),
+			);
+		}
+
+		$reasons     = array();
+		$saved_slug  = (string) Settings::get( 'pdf_template_slug', '' );
+		$saved_id    = absint( Settings::get( 'pdf_template_id', 0 ) );
+		if ( ! empty( $meta['pdf_templates'] ) && '' !== $saved_slug && ! in_array( $saved_slug, $meta['pdf_templates'], true ) ) {
+			$reasons[] = 'slug_not_in_active_configs';
+		}
+		if ( $saved_id > 0 && ! get_post( $saved_id ) ) {
+			$reasons[] = 'template_post_missing';
+		}
+		$meta['gravity_pdf_mismatch']         = ! empty( $reasons );
+		$meta['gravity_pdf_mismatch_reasons'] = $reasons;
+
+		return $meta;
 	}
 
 	/**
@@ -285,6 +457,8 @@ final class Rest_API {
 			'lesson_meta'       => Relationships::COURSE_LESSONS,
 			'enrollment_meta'   => Settings::ENROLLMENT_META,
 			'presto_player'     => defined( 'PRESTO_PLAYER_VERSION' ) ? PRESTO_PLAYER_VERSION : false,
+			'woocommerce'       => class_exists( 'WooCommerce' ),
+			'pmpro'             => function_exists( 'pmpro_getMembershipLevelsForUser' ),
 			'gravity_forms'     => class_exists( 'GFCommon' ) ? (string) ( \GFCommon::$version ?? '' ) : false,
 			'gravity_pdf'       => class_exists( 'GFPDF_Core_Model' ) || defined( 'GFPDF_VERSION' ),
 			'namespace'         => self::NAMESPACE,

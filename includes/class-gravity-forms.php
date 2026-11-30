@@ -304,6 +304,10 @@ final class Gravity_Forms {
 	 * @return bool
 	 */
 	private static function is_verification_form( array $form ): bool {
+		if ( 'gravity_forms' !== Providers::verification_provider() ) {
+			return false;
+		}
+
 		$form_id = absint( Settings::get( 'verification_form_id', 0 ) );
 		if ( $form_id < 1 ) {
 			return false;

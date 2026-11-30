@@ -54,6 +54,13 @@ final class Settings {
 			'pdf_template_id'                     => 324,
 			'pdf_template_slug'                   => 'aala-certificate',
 			'account_page_id'                     => 322,
+			'verification_provider'               => 'gravity_forms',
+			'certificate_provider'                => 'gravity_pdf',
+			'enable_native_quizzes'               => false,
+			'enable_native_certificates'          => false,
+			'presto_video_placement'              => 'above',
+			'presto_auto_complete'                => true,
+			'enable_legacy_cpt_override'          => false,
 			'completed_lessons_meta'              => '_slms_completed_lessons',
 			'completed_courses_meta'              => '_slms_completed_courses',
 			'verified_courses_meta'               => '_slms_verified_courses',
@@ -72,13 +79,51 @@ final class Settings {
 			$saved = array();
 		}
 
-		$settings = array_replace( self::defaults(), array_intersect_key( $saved, self::defaults() ) );
-		$settings['course_post_type']    = self::COURSE_POST_TYPE;
-		$settings['lesson_post_type']    = self::LESSON_POST_TYPE;
-		$settings['enrollment_meta_key'] = self::ENROLLMENT_META;
-		if ( ! in_array( $settings['access_method'], array( 'native', 'woocommerce', 'pmpro', 'logged_in' ), true ) ) {
-			$settings['access_method'] = 'native';
+		return self::normalize( array_replace( self::defaults(), array_intersect_key( $saved, self::defaults() ) ) );
+	}
+
+	/**
+	 * Coerce types, validate enums, and enforce the native schema locks.
+	 *
+	 * @param array<string, mixed> $settings Merged settings.
+	 * @return array<string, mixed>
+	 */
+	private static function normalize( array $settings ): array {
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'presto_auto_complete', 'enable_legacy_cpt_override' );
+		foreach ( $booleans as $key ) {
+			$settings[ $key ] = rest_sanitize_boolean( $settings[ $key ] ?? false );
 		}
+
+		$enums = array(
+			'access_method'          => array( 'native', 'woocommerce', 'pmpro', 'logged_in' ),
+			'verification_provider'  => array( 'gravity_forms', 'native_quiz' ),
+			'certificate_provider'   => array( 'gravity_pdf', 'native_certificate' ),
+			'presto_video_placement' => array( 'above', 'below', 'manual' ),
+		);
+		foreach ( $enums as $key => $allowed ) {
+			if ( ! in_array( $settings[ $key ] ?? null, $allowed, true ) ) {
+				$settings[ $key ] = self::defaults()[ $key ];
+			}
+		}
+
+		// Native providers stay dark until their feature flags are enabled.
+		if ( 'native_quiz' === $settings['verification_provider'] && ! $settings['enable_native_quizzes'] ) {
+			$settings['verification_provider'] = 'gravity_forms';
+		}
+		if ( 'native_certificate' === $settings['certificate_provider'] && ! $settings['enable_native_certificates'] ) {
+			$settings['certificate_provider'] = 'gravity_pdf';
+		}
+
+		if ( $settings['enable_legacy_cpt_override'] ) {
+			$course = sanitize_key( (string) $settings['course_post_type'] );
+			$lesson = sanitize_key( (string) $settings['lesson_post_type'] );
+			$settings['course_post_type'] = '' !== $course ? $course : self::COURSE_POST_TYPE;
+			$settings['lesson_post_type'] = '' !== $lesson ? $lesson : self::LESSON_POST_TYPE;
+		} else {
+			$settings['course_post_type'] = self::COURSE_POST_TYPE;
+			$settings['lesson_post_type'] = self::LESSON_POST_TYPE;
+		}
+		$settings['enrollment_meta_key'] = self::ENROLLMENT_META;
 
 		return $settings;
 	}
@@ -135,7 +180,7 @@ final class Settings {
 			}
 		}
 
-		$booleans = array( 'tracking_enabled' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'presto_auto_complete', 'enable_legacy_cpt_override' );
 		foreach ( $booleans as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
 				$clean[ $key ] = rest_sanitize_boolean( $input[ $key ] );
@@ -143,12 +188,28 @@ final class Settings {
 		}
 
 		$enums = array(
-			'access_method' => array( 'native', 'woocommerce', 'pmpro', 'logged_in' ),
+			'access_method'          => array( 'native', 'woocommerce', 'pmpro', 'logged_in' ),
+			'verification_provider'  => array( 'gravity_forms', 'native_quiz' ),
+			'certificate_provider'   => array( 'gravity_pdf', 'native_certificate' ),
+			'presto_video_placement' => array( 'above', 'below', 'manual' ),
 		);
 		foreach ( $enums as $key => $allowed ) {
 			if ( array_key_exists( $key, $input ) ) {
 				$value = sanitize_key( (string) $input[ $key ] );
 				$clean[ $key ] = in_array( $value, $allowed, true ) ? $value : self::defaults()[ $key ];
+			}
+		}
+
+		// Legacy CPT slugs are only writable while the override toggle is unlocked.
+		$override = array_key_exists( 'enable_legacy_cpt_override', $input )
+			? rest_sanitize_boolean( $input['enable_legacy_cpt_override'] )
+			: (bool) self::get( 'enable_legacy_cpt_override', false );
+		if ( $override ) {
+			foreach ( array( 'course_post_type', 'lesson_post_type' ) as $key ) {
+				if ( array_key_exists( $key, $input ) ) {
+					$value = sanitize_key( (string) $input[ $key ] );
+					$clean[ $key ] = '' !== $value ? $value : self::defaults()[ $key ];
+				}
 			}
 		}
 
@@ -162,7 +223,7 @@ final class Settings {
 	 * @return array<string, mixed>
 	 */
 	public static function update( array $input ): array {
-		$settings = array_replace( self::all(), self::sanitize( $input ) );
+		$settings = self::normalize( array_replace( self::all(), self::sanitize( $input ) ) );
 		update_option( self::OPTION, $settings, false );
 
 		return $settings;

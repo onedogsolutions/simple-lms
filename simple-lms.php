@@ -29,6 +29,7 @@ require_once SIMPLE_LMS_DIR . 'includes/class-post-types.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-relationships.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-access.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-progress.php';
+require_once SIMPLE_LMS_DIR . 'includes/class-providers.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-gravity-forms.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-rest-api.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-shortcodes.php';
@@ -82,7 +83,7 @@ register_activation_hook( SIMPLE_LMS_FILE, array( \SimpleLMS\Post_Types::class, 
  * @return void
  */
 function simple_lms_enqueue_frontend_assets(): void {
-	if ( \SimpleLMS\Settings::get( 'tracking_enabled', true ) && is_singular( \SimpleLMS\Post_Types::LESSON ) ) {
+	if ( \SimpleLMS\Settings::get( 'tracking_enabled', true ) && \SimpleLMS\Settings::get( 'presto_auto_complete', true ) && is_singular( \SimpleLMS\Post_Types::LESSON ) ) {
 		$lesson_id  = absint( get_queried_object_id() );
 		$requested  = absint( $_GET['course_id'] ?? 0 );
 		$requested  = $requested > 0 && in_array( $lesson_id, \SimpleLMS\Progress::lesson_ids_for_course( $requested ), true ) ? $requested : 0;

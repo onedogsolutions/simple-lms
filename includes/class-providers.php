@@ -1,0 +1,83 @@
+<?php
+/**
+ * Verification and certificate provider routing.
+ *
+ * @package SimpleLMS
+ */
+
+declare(strict_types=1);
+
+namespace SimpleLMS;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Routes verification and certificate surfaces between legacy Gravity
+ * integrations and the upcoming native quiz/certificate modules, mirroring
+ * the adapter pattern in Access. Both providers converge on the
+ * `simple_lms_course_verified` action fired by Progress::mark_course_verified(),
+ * so account and certificate shortcodes remain provider-agnostic.
+ */
+final class Providers {
+	/**
+	 * Active course verification provider.
+	 *
+	 * @return string gravity_forms|native_quiz
+	 */
+	public static function verification_provider(): string {
+		return (string) Settings::get( 'verification_provider', 'gravity_forms' );
+	}
+
+	/**
+	 * Active certificate engine.
+	 *
+	 * @return string gravity_pdf|native_certificate
+	 */
+	public static function certificate_provider(): string {
+		return (string) Settings::get( 'certificate_provider', 'gravity_pdf' );
+	}
+
+	/**
+	 * Resolve the verification URL for a completed course.
+	 *
+	 * @param int $course_id Course post ID.
+	 * @return string
+	 */
+	public static function verification_url( int $course_id ): string {
+		if ( 'native_quiz' === self::verification_provider() ) {
+			/**
+			 * Filters the native quiz verification URL.
+			 *
+			 * @param string $url       Verification URL. Empty until the native module registers it.
+			 * @param int    $course_id Course post ID.
+			 */
+			return (string) apply_filters( 'simple_lms_native_verification_url', '', $course_id );
+		}
+
+		return Gravity_Forms::verification_url( $course_id );
+	}
+
+	/**
+	 * Resolve the certificate download URL for a verified course.
+	 *
+	 * @param int $course_id Course post ID.
+	 * @param int $user_id   User ID.
+	 * @return string
+	 */
+	public static function certificate_url( int $course_id, int $user_id = 0 ): string {
+		if ( 'native_certificate' === self::certificate_provider() ) {
+			/**
+			 * Filters the native certificate download URL.
+			 *
+			 * @param string $url       Certificate URL. Empty until the native module registers it.
+			 * @param int    $course_id Course post ID.
+			 * @param int    $user_id   User ID.
+			 */
+			return (string) apply_filters( 'simple_lms_native_certificate_url', '', $course_id, $user_id );
+		}
+
+		return Progress::certificate_url( $course_id, $user_id );
+	}
+}

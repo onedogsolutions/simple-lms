@@ -230,7 +230,10 @@ namespace {
 			array_filter(
 				$GLOBALS['slms_posts'],
 				static function ( WP_Post $post ) use ( $args, $types, $statuses ): bool {
-					if ( ! in_array( $post->post_type, $types, true ) || ! in_array( $post->post_status, $statuses, true ) ) {
+					if ( ! in_array( $post->post_type, $types, true ) ) {
+						return false;
+					}
+					if ( ! in_array( 'any', $statuses, true ) && ! in_array( $post->post_status, $statuses, true ) ) {
 						return false;
 					}
 					if ( isset( $args['post_parent'] ) && $args['post_parent'] !== $post->post_parent ) {
@@ -244,6 +247,9 @@ namespace {
 			)
 		);
 		usort( $posts, static fn( WP_Post $left, WP_Post $right ): int => ( $left->menu_order <=> $right->menu_order ) ?: strcmp( $left->post_title, $right->post_title ) );
+		if ( isset( $args['offset'] ) ) {
+			$posts = array_slice( $posts, (int) $args['offset'] );
+		}
 		if ( isset( $args['posts_per_page'] ) && -1 !== $args['posts_per_page'] ) {
 			$posts = array_slice( $posts, 0, (int) $args['posts_per_page'] );
 		}
@@ -282,18 +288,30 @@ namespace {
 	function get_queried_object_id(): int {
 		return 0;
 	}
+	function do_shortcode( string $content ): string {
+		return $content;
+	}
+	function get_bloginfo( string $show = '' ): string {
+		return 'version' === $show ? '7.1.5-test' : 'SimpleLMS Test';
+	}
+	function wp_json_encode( mixed $data, int $flags = 0 ): string {
+		return (string) json_encode( $data, $flags );
+	}
 
 	require_once dirname( __DIR__ ) . '/includes/class-settings.php';
 	require_once dirname( __DIR__ ) . '/includes/class-post-types.php';
 	require_once dirname( __DIR__ ) . '/includes/class-relationships.php';
 	require_once dirname( __DIR__ ) . '/includes/class-access.php';
 	require_once dirname( __DIR__ ) . '/includes/class-progress.php';
+	require_once dirname( __DIR__ ) . '/includes/class-providers.php';
 	require_once dirname( __DIR__ ) . '/includes/class-gravity-forms.php';
 	require_once dirname( __DIR__ ) . '/includes/class-rest-api.php';
+	require_once dirname( __DIR__ ) . '/includes/class-admin.php';
 
 	use SimpleLMS\Access;
 	use SimpleLMS\Post_Types;
 	use SimpleLMS\Progress;
+	use SimpleLMS\Providers;
 	use SimpleLMS\Relationships;
 	use SimpleLMS\Rest_API;
 	use SimpleLMS\Settings;
@@ -366,6 +384,7 @@ namespace {
 	slms_post( 465, 'page', 'Certificate' );
 	$GLOBALS['slms_post_meta'][201]['_lms_presto_video_id'] = 920;
 	$GLOBALS['slms_post_meta'][202]['lesson_video']         = '[presto_player id=921]';
+	$GLOBALS['slms_posts'][202]->post_content              = 'Intro [presto_player id=921] outro';
 
 	same( 920, Post_Types::presto_video_id( 201 ), 'Native Presto IDs should resolve.' );
 	same( 921, Post_Types::presto_video_id( 202 ), 'Legacy Presto embeds should resolve without Pods.' );
@@ -435,6 +454,112 @@ namespace {
 	check( str_contains( $completion->data['next_step_url'], 'simple_lms_course=2' ), 'REST next step should preserve completed-course verification context.' );
 	$invalid_context = Rest_API::complete( new WP_REST_Request( array( 'lesson_id' => 202, 'course_id' => 999 ) ) );
 	check( $invalid_context instanceof WP_Error, 'REST should reject an invalid explicit course context.' );
+
+	// Settings refactor: new defaults hydrate without breaking the flat schema.
+	$refactor_defaults = Settings::defaults();
+	same( 'gravity_forms', $refactor_defaults['verification_provider'], 'Verification provider should default to Gravity Forms.' );
+	same( 'gravity_pdf', $refactor_defaults['certificate_provider'], 'Certificate provider should default to Gravity PDF.' );
+	same( false, $refactor_defaults['enable_native_quizzes'], 'Native quizzes should stay dark by default.' );
+	same( false, $refactor_defaults['enable_native_certificates'], 'Native certificates should stay dark by default.' );
+	same( 'above', $refactor_defaults['presto_video_placement'], 'Video placement should default to above.' );
+	same( true, $refactor_defaults['presto_auto_complete'], 'Presto auto-complete should default to enabled.' );
+	same( false, $refactor_defaults['enable_legacy_cpt_override'], 'Legacy CPT override should default to locked.' );
+
+	// Partial-merge saves: one tab must never overwrite another.
+	Settings::update( array( 'presto_event' => 'customEnded', 'pdf_template_slug' => 'aalp-certificate' ) );
+	Settings::update( array( 'account_page_id' => 999 ) );
+	same( 'customEnded', Settings::get( 'presto_event' ), 'Saving General fields must preserve Advanced values.' );
+	same( 'aalp-certificate', Settings::get( 'pdf_template_slug' ), 'Saving General fields must preserve Integration values.' );
+	same( 999, Settings::get( 'account_page_id' ), 'Partial save should persist the submitted field.' );
+
+	// CPT lock enforcement.
+	Settings::update( array( 'course_post_type' => 'course', 'lesson_post_type' => 'course' ) );
+	same( 'slms_course', Settings::get( 'course_post_type' ), 'CPT slugs must stay locked without the override.' );
+	same( 'slms_lesson', Settings::get( 'lesson_post_type' ), 'Lesson CPT must stay locked without the override.' );
+	Settings::update( array( 'enable_legacy_cpt_override' => true, 'course_post_type' => 'course', 'lesson_post_type' => 'legacy_lesson' ) );
+	same( 'course', Settings::get( 'course_post_type' ), 'Unlocked override should accept a legacy course CPT.' );
+	same( 'legacy_lesson', Settings::get( 'lesson_post_type' ), 'Unlocked override should accept a legacy lesson CPT.' );
+	Settings::update( array( 'enable_legacy_cpt_override' => false ) );
+	same( 'slms_course', Settings::get( 'course_post_type' ), 'Relocking must restore the native course CPT.' );
+	same( 'slms_lesson', Settings::get( 'lesson_post_type' ), 'Relocking must restore the native lesson CPT.' );
+
+	// Provider switches stay dark until their feature flags are enabled.
+	Settings::update( array( 'verification_provider' => 'native_quiz' ) );
+	same( 'gravity_forms', Settings::get( 'verification_provider' ), 'Native quiz provider requires its feature flag.' );
+	Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz' ) );
+	same( 'native_quiz', Settings::get( 'verification_provider' ), 'Enabled flag should allow the native quiz provider.' );
+	same( '', Providers::verification_url( 1 ), 'Native verification URL stays empty until the module registers it.' );
+	Settings::update( array( 'enable_native_quizzes' => false ) );
+	same( 'gravity_forms', Settings::get( 'verification_provider' ), 'Disabling the flag must revert the provider.' );
+	check( str_contains( Providers::verification_url( 1 ), 'simple_lms_course=1' ), 'Legacy provider routing must preserve verification URLs.' );
+	Settings::update( array( 'certificate_provider' => 'native_certificate' ) );
+	same( 'gravity_pdf', Settings::get( 'certificate_provider' ), 'Native certificate provider requires its feature flag.' );
+	Settings::update( array( 'presto_video_placement' => 'sideways' ) );
+	same( 'above', Settings::get( 'presto_video_placement' ), 'Invalid placements should fall back to above.' );
+
+	// GET /settings keeps settings/system and adds status + meta.
+	$settings_response = Rest_API::get_settings();
+	check( isset( $settings_response->data['settings'], $settings_response->data['system'], $settings_response->data['status'], $settings_response->data['meta'] ), 'Settings response should expose settings, system, status, and meta.' );
+	same( $settings_response->data['system'], $settings_response->data['status'], 'The status alias should mirror system.' );
+	$settings_meta = $settings_response->data['meta'];
+	check( in_array( 465, array_column( $settings_meta['pages'], 'id' ), true ), 'meta.pages should list published pages.' );
+	same( true, $settings_meta['gravity_pdf_mismatch'], 'A missing saved template post should flag a mismatch.' );
+	check( in_array( 'template_post_missing', $settings_meta['gravity_pdf_mismatch_reasons'], true ), 'Mismatch reasons should name the missing template post.' );
+	slms_post( 334, 'pdf_template', 'Certificate' );
+	Settings::update( array( 'pdf_template_id' => 334 ) );
+	$settings_meta = Rest_API::get_settings()->data['meta'];
+	same( false, $settings_meta['gravity_pdf_mismatch'], 'A resolvable template post should clear the mismatch.' );
+	check( in_array( 334, array_column( $settings_meta['pdf_template_posts'], 'id' ), true ), 'meta should list candidate template posts.' );
+
+	// REST partial save: General-only payload must preserve other tabs.
+	$partial_rest = Rest_API::update_settings( new WP_REST_Request( array( 'account_page_id' => 322 ) ) );
+	same( 'customEnded', $partial_rest->data['settings']['presto_event'], 'REST partial save must preserve Advanced values.' );
+	same( 'aalp-certificate', $partial_rest->data['settings']['pdf_template_slug'], 'REST partial save must preserve Integration values.' );
+	check( isset( $partial_rest->data['status'], $partial_rest->data['meta'] ), 'REST save response should include status and meta.' );
+
+	// Presto Player Media Hub endpoint.
+	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/videos'] ), 'Video endpoint should register.' );
+	$inactive_videos = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1 ) ) );
+	same( false, $inactive_videos->data['presto_active'], 'Inactive Presto Player should report presto_active false.' );
+	same( array(), $inactive_videos->data['videos'], 'Inactive Presto Player should return an empty list.' );
+	register_post_type( 'pp_video_block', array() );
+	slms_post( 920, 'pp_video_block', 'Sterilization and Sanitation' );
+	slms_post( 921, 'pp_video_block', 'Malpractice Versus Gross Negligence' );
+	slms_post( 922, 'pp_video_block', 'Melasma and Laser Hair Removal' );
+	$video_search = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1, 'search' => 'Laser' ) ) );
+	same( true, $video_search->data['presto_active'], 'Registered Media Hub should report presto_active true.' );
+	same( 1, count( $video_search->data['videos'] ), 'Video search should match Media Hub titles.' );
+	same( 922, $video_search->data['videos'][0]['id'], 'Video search should return the matching Media Hub post.' );
+	$video_page_1 = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 1 ) ) );
+	same( 3, $video_page_1->data['total'], 'Video endpoint should report the full match count.' );
+	same( 2, count( $video_page_1->data['videos'] ), 'Video endpoint should honor per_page.' );
+	$video_page_2 = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 2 ) ) );
+	same( 1, count( $video_page_2->data['videos'] ), 'Video pagination should return the remainder.' );
+
+	// Lesson video auto-injection and double-render guard.
+	same( 'absint', $GLOBALS['slms_meta_fields']['slms_lesson']['_lms_presto_video_id']['sanitize_callback'], 'Video meta should sanitize with absint.' );
+	$rendered_above = Post_Types::render_lesson_video( 'Lesson body.', 201 );
+	check( str_starts_with( $rendered_above, '<div class="simple-lms-lesson-video">' ), 'Above placement should prepend the player.' );
+	check( str_contains( $rendered_above, '[presto_player id="920"]' ), 'Injector should render the configured video shortcode.' );
+	Settings::update( array( 'presto_video_placement' => 'below' ) );
+	$rendered_below = Post_Types::render_lesson_video( 'Lesson body.', 201 );
+	check( str_starts_with( $rendered_below, 'Lesson body.' ), 'Below placement should append the player.' );
+	check( str_ends_with( $rendered_below, '</div>' ), 'Below placement should end with the player wrapper.' );
+	Settings::update( array( 'presto_video_placement' => 'manual' ) );
+	same( 'Lesson body.', Post_Types::render_lesson_video( 'Lesson body.', 201 ), 'Manual placement must skip auto-injection.' );
+	Settings::update( array( 'presto_video_placement' => 'above' ) );
+	check( Post_Types::has_inline_presto_embed( 202 ), 'Inline content embeds should be detected.' );
+	same( 'Lesson body.', Post_Types::render_lesson_video( 'Lesson body.', 202 ), 'Existing inline embeds must not double-render.' );
+	check( ! Post_Types::has_inline_presto_embed( 201 ), 'Legacy lesson_video meta alone must not block injection.' );
+	same( 'Course body.', Post_Types::render_lesson_video( 'Course body.', 1 ), 'Non-lesson content must stay untouched.' );
+
+	// The settings screen must print its module config as a classic inline script.
+	ob_start();
+	\SimpleLMS\Admin::render_page();
+	$admin_page_html = (string) ob_get_clean();
+	check( str_contains( $admin_page_html, 'window.simpleLMSAdmin' ), 'Settings page should print the module configuration inline.' );
+	check( str_contains( $admin_page_html, 'simple-lms-admin-root' ), 'Settings page should render the React mount point.' );
+	check( str_contains( $admin_page_html, 'cssUrl' ), 'Printed configuration should include the scoped stylesheet URL.' );
 
 	echo 'PASS: ' . $GLOBALS['slms_assertions'] . " assertions\n";
 }

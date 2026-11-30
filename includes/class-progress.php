@@ -94,7 +94,7 @@ final class Progress {
 			return Relationships::lesson_url( $next_id, $course_id );
 		}
 		if ( self::course_progress( $course_id, $user_id )['complete'] ) {
-			return Gravity_Forms::verification_url( $course_id );
+			return Providers::verification_url( $course_id );
 		}
 		return $lesson_id > 0 ? Relationships::lesson_url( $lesson_id, $course_id ) : (string) get_permalink( $course_id );
 	}
@@ -275,6 +275,16 @@ final class Progress {
 		);
 		update_user_meta( $user_id, $meta_key, $verified );
 
+		/**
+		 * Fires after a course verification is recorded, regardless of provider.
+		 *
+		 * Legacy Gravity Forms and the upcoming native quiz module both converge
+		 * here so certificate and account surfaces stay provider-agnostic.
+		 *
+		 * @param int $course_id Course post ID.
+		 * @param int $entry_id  Gravity Forms entry ID (0 for native verifications).
+		 * @param int $user_id   User ID.
+		 */
 		do_action( 'simple_lms_course_verified', $course_id, $entry_id, $user_id );
 
 		return true;

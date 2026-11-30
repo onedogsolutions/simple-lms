@@ -1,6 +1,6 @@
 # SimpleLMS Project State
 
-Last updated: 2026-11-27
+Last updated: 2026-11-30
 
 ## Current objective
 
@@ -166,6 +166,59 @@ progress_hash:    9ea219f55ef0ed15e161291f784cf5374fcbcc411f4845919afb7f385ca108
 - Native `/courses/` rewrites can overlap the legacy Pods course rewrite while both plugins remain active. Recheck routing after any future permalink flush or Pods deactivation.
 - Legacy Pods, WPComplete, and other legacy plugins remain active. No decommissioning or production action is authorized.
 
+## Phase 0 reconnaissance (2026-11-30, read-only via Novamira)
+
+Read-only `execute-php` audits against `staging.laseraesthetics.org` (attention 0, no writes, no human confirmation gate triggered):
+
+- Saved `simple_lms_settings` is a flat array matching local defaults except `pdf_template_slug = 'aalp-certificate'` (local default remains `aala-certificate`). `pdf_template_id` is still `324`. `access_method = 'native'`.
+- Gravity PDF reconciliation: post `324` does not exist on staging. Post `334` exists (`pdf_template` type, title "Certificate", slug `certificate`, publish). All 11 active Gravity PDF configurations on form `5` use template slug `aalp-certificate`. Authoritative staging pairing is therefore `334` / `aalp-certificate`; the brief default `324` / `aala-certificate` is stale. The `pdf_template` CPT is not registered in REST context, and `GFPDF_VERSION` is undefined there while `GPDFAPI` / `GFPDF_Core_Model` exist; detection must use class existence.
+- Pages and form: `322` = "My Account" (publish), `465` = "Certificate" (publish), Gravity Form `5` = "Certificate" (active). Field `18` = "Course" select with 10 choices, all legacy production `https://laseraesthetics.org/course/...` URLs.
+- Presto Player 4.5.7 active; `pp_video_block` registered with 27 published Media Hub videos (samples: 936–940). All 26 `slms_lesson` posts carry `_lms_presto_video_id` meta; zero inline Presto shortcodes/blocks remain in `post_content` (migrator cleaned them). The canonical video meta key is `_lms_presto_video_id` (not `_slms_presto_video_id`).
+- Access adapters: native enrollment active with 20 users holding non-empty `_slms_enrolled_courses`. WooCommerce and PMPro are not active on staging; 0 `_slms_course_id` product rows; 26 legacy `_slms_course_ids` level-mapping rows remain as migration residue.
+
+Naming decisions for the settings refactor (backward compatibility takes precedence over the brief's field table): existing option keys `access_method`, `presto_event`, `course_field_id`, `pdf_template_id`, `pdf_template_slug` and the `_lms_presto_video_id` lesson meta are kept; only genuinely new keys are added. `GET /settings` keeps `settings` + `system` and adds a `status` alias plus an additive `meta` object.
+
+## Settings refactor and Presto lesson picker (2026-11-30, local only)
+
+Implemented locally and validated; not deployed to staging:
+
+- Settings screen reorganized into General / Integrations / Advanced tabs inside the existing Shadow DOM root, with URL-hash persistence (`#general`, `#integrations`, `#advanced`, `#curriculum`), per-tab dirty indicators, searchable page/form/template selects, and a unified Save bar. The `simple_lms_settings` option stays a flat array; existing keys were not renamed.
+- New additive settings: `verification_provider` (`gravity_forms`), `certificate_provider` (`gravity_pdf`), `enable_native_quizzes` / `enable_native_certificates` (false), `presto_video_placement` (`above`), `presto_auto_complete` (true), `enable_legacy_cpt_override` (false). Native provider values are coerced back to legacy unless their feature flag is enabled. CPT slugs are locked to `slms_course` / `slms_lesson` unless the override is unlocked.
+- `GET/POST /settings` keeps `settings` + `system`, adds a `status` alias and an additive `meta` object (published pages, active forms, active PDF template slugs, candidate `pdf_template` posts, `gravity_pdf_mismatch` + reasons). Saves are partial-merge: only submitted keys are sanitized and merged.
+- New `GET /videos` endpoint searches the Presto Media Hub (`pp_video_block`) with pagination and returns `presto_active: false` when the post type is absent.
+- `slms_lesson` edit screens get a side meta box with a React Media Hub picker (own Vite entry `build/admin/lesson-video.js`, shadow-root scoped CSS). Both admin bundles now load via `wp_enqueue_script_module` because they share a React chunk; localization is attached as inline `before` scripts.
+- Single lesson content auto-injects `[presto_player id=…]` above/below per `presto_video_placement`, skips `manual`, and never double-renders when an inline shortcode/block or legacy `lesson_video` meta already exists. The tracker enqueue additionally respects `presto_auto_complete`.
+- New `Providers` class routes verification/certificate URLs between legacy Gravity integrations and future native modules via `simple_lms_native_verification_url` / `simple_lms_native_certificate_url` filters; both providers converge on `simple_lms_course_verified`. Gravity Forms hooks are gated on `verification_provider = gravity_forms`.
+- Validation: `php tests/run.php` = 121 assertions passed (69 prior + 52 new); `npm run build` clean; PHP syntax checks passed for all changed files.
+
+## Staging deployment and verification (2026-11-30, approved)
+
+User approved "Deploy + verify". Two hash-verified ZIP extractions over `wp-content/plugins/simple-lms/` (26 files each; no option, activation, or content changes; `simple_lms_settings` confirmed byte-identical after both):
+
+1. Initial deploy exposed a guard bug: all 26 migrated lessons retain legacy `lesson_video` meta (`[presto_player id=…]`) while `post_content` is clean. The double-render guard originally inspected that meta and blocked injection on every lesson.
+2. Fix: `has_inline_presto_embed()` now inspects only `post_content` (the rendered surface); legacy meta remains a video-ID fallback only. Local suite grew to 121 assertions. Corrected ZIP redeployed (sha256 `8dab4211…0477e`).
+
+Verified live after deploy (read-only internal REST requests):
+
+- `GET /settings` = 200 with `settings`, `system`, `status`, `meta`; stored option still flat and untouched (`pdf_template_slug = aalp-certificate`, `pdf_template_id = 324`); new keys hydrate with defaults.
+- Mismatch detection reports `gravity_pdf_mismatch: true` with reason `template_post_missing` (saved 324 absent; live candidate 334 "Certificate" listed; active configs use `aalp-certificate`).
+- `meta`: 11 published pages, 5 active forms, PDF template slugs, template posts. WooCommerce/PMPro badges report inactive.
+- `GET /videos` = 200, `presto_active: true`, 27 total; `search=Melasma` returns video 938.
+- `the_content` injection filter registered at priority 20.
+- OPcache `revalidate_freq = 60` on staging: runtime checks must wait ~60s after file extraction.
+
+Pending at session end: the final read-only verification call (lesson-page HTTP render check) is awaiting site-side confirmation, request `1b9bb4267622c0e77868cd64097173dd`. Admin tab rendering in the browser and the learner playback/completion test still require an approved admin/learner session.
+
+## Admin render fix and browser verification (2026-11-30, approved)
+
+User reported the settings dashboard blank (`Cannot read properties of undefined (reading 'cssUrl')`) and the lesson video selector empty, and required generic unbranded labels.
+
+- Root cause: `wp_add_inline_script()` attached to `wp_enqueue_script_module` handles never printed the config objects (script modules live in a separate registry). Fix: print `window.simpleLMSAdmin` as a classic inline script inside `Admin::render_page()`, and `window.simpleLMSLessonVideo` via `admin_print_footer_scripts`; classic scripts always run before deferred modules.
+- Generic naming: meta box and admin column now "Lesson Video"; picker strings use "video library"/"Video ID"; settings card "Video Player", field "Video Completion Event"; DOM ids renamed to `slms-lesson-video-*`. Internal option/meta keys unchanged for compatibility.
+- Local suite: 124 assertions pass; clean build. Third hash-verified deployment (`f079fcee…b7c2`); settings option again byte-identical.
+- Browser verification through a temporary Novamira admin session: all 17 checks passed — three settings tabs render, mismatch banner present, General/Integrations/Advanced fields correct, and the Lesson Video panel shows the assigned video (ID 940) with live search returning "Melasma and Laser Hair Removal" (#938) from the 27-video library. No console errors. Screenshots: `/tmp/integrations-tab.png`, `/tmp/advanced-tab.png`.
+- The earlier pending render check was approved and confirmed frontend player injection on lesson 1873 (`simple-lms-lesson-video` wrapper with a rendered player).
+
 ## Exact next task
 
-Stop at the migration-complete gate. No further staging changes are planned in this session. Future work must first implement the learner-facing curriculum, Presto player/completion UI, and Beaver Builder modules, then integrate the native account and certificate surfaces. Runtime acceptance and legacy-plugin decommissioning remain blocked until those features exist and an approved learner test account passes the full flow.
+Settings refactor, generic lesson video picker, and provider seams are implemented, deployed, and browser-verified on staging (124 local assertions; 17/17 browser checks). Remaining: the approved learner-account playback test (`endedMedia` → `POST /complete` → progress + next-lesson navigation) and shortcode smoke tests (`[simple_lms_courses]`, `[simple_lms_account]`, `[simple_lms_certificates]`). Learner-facing runtime acceptance, form submissions, certificate changes, and legacy-plugin decommissioning remain blocked until separately approved.

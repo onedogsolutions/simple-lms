@@ -33,6 +33,11 @@ final class Post_Types {
 		add_action( 'manage_' . self::COURSE . '_posts_custom_column', array( self::class, 'course_column' ), 10, 2 );
 		add_filter( 'manage_edit-' . self::LESSON . '_columns', array( self::class, 'lesson_columns' ) );
 		add_action( 'manage_' . self::LESSON . '_posts_custom_column', array( self::class, 'lesson_column' ), 10, 2 );
+		add_filter( 'the_content', array( self::class, 'filter_lesson_content' ), 20 );
+		add_action( 'add_meta_boxes', array( self::class, 'add_video_meta_box' ) );
+		add_action( 'save_post_' . self::LESSON, array( self::class, 'save_video_meta' ), 10, 2 );
+		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_video_picker' ) );
+		add_action( 'admin_print_footer_scripts', array( self::class, 'print_video_picker_config' ) );
 	}
 
 	/**
@@ -202,7 +207,7 @@ final class Post_Types {
 	 */
 	public static function lesson_columns( array $columns ): array {
 		$columns['slms_courses'] = __( 'Assigned Courses', 'simple-lms' );
-		$columns['slms_video']   = __( 'Presto Player Video', 'simple-lms' );
+		$columns['slms_video']   = __( 'Lesson Video', 'simple-lms' );
 		return $columns;
 	}
 
@@ -263,6 +268,177 @@ final class Post_Types {
 	}
 
 	/**
+	 * Whether a lesson already embeds a Presto player in its rendered content.
+	 *
+	 * Prevents double-rendering when auto-injection is enabled for a lesson
+	 * whose post_content still carries a player shortcode or block. Legacy
+	 * `lesson_video` meta is intentionally ignored: it is never rendered by
+	 * native templates and only feeds the video ID fallback.
+	 *
+	 * @param int $post_id Lesson post ID.
+	 * @return bool
+	 */
+	public static function has_inline_presto_embed( int $post_id ): bool {
+		$content = (string) get_post_field( 'post_content', $post_id );
+
+		return (bool) preg_match( '/\[presto_player\b/i', $content ) || str_contains( $content, 'wp:presto-player' );
+	}
+
+	/**
+	 * Inject the configured Presto player into single lesson content.
+	 *
+	 * @param string $content  Lesson content.
+	 * @param int    $post_id  Lesson post ID.
+	 * @return string
+	 */
+	public static function render_lesson_video( string $content, int $post_id ): string {
+		if ( self::LESSON !== get_post_type( $post_id ) ) {
+			return $content;
+		}
+
+		$placement = (string) Settings::get( 'presto_video_placement', 'above' );
+		if ( 'manual' === $placement || ! post_type_exists( 'pp_video_block' ) ) {
+			return $content;
+		}
+
+		$video_id = self::presto_video_id( $post_id );
+		if ( $video_id < 1 || self::has_inline_presto_embed( $post_id ) ) {
+			return $content;
+		}
+
+		$player = '<div class="simple-lms-lesson-video">' . do_shortcode( '[presto_player id="' . $video_id . '"]' ) . '</div>';
+
+		return 'below' === $placement ? $content . $player : $player . $content;
+	}
+
+	/**
+	 * Auto-render the lesson player on singular lesson views.
+	 *
+	 * @param string $content Post content.
+	 * @return string
+	 */
+	public static function filter_lesson_content( string $content ): string {
+		if ( ! is_singular( self::LESSON ) ) {
+			return $content;
+		}
+
+		return self::render_lesson_video( $content, absint( get_queried_object_id() ) );
+	}
+
+	/**
+	 * Register the Presto Player video picker meta box on lessons.
+	 *
+	 * @return void
+	 */
+	public static function add_video_meta_box(): void {
+		add_meta_box(
+			'slms_lesson_video',
+			__( 'Lesson Video', 'simple-lms' ),
+			array( self::class, 'video_meta_box' ),
+			self::LESSON,
+			'side',
+			'default'
+		);
+	}
+
+	/**
+	 * Render the picker mount point and its hidden form input.
+	 *
+	 * @param \WP_Post $post Lesson post.
+	 * @return void
+	 */
+	public static function video_meta_box( \WP_Post $post ): void {
+		$video_id = absint( get_post_meta( $post->ID, '_lms_presto_video_id', true ) );
+		wp_nonce_field( 'slms_save_video', 'slms_video_nonce' );
+		printf( '<input type="hidden" name="slms_lesson_video_id" id="slms-lesson-video-input" value="%d" />', absint( $video_id ) );
+		printf( '<div id="slms-lesson-video-picker" data-video-id="%d"></div>', absint( $video_id ) );
+		echo '<noscript>' . esc_html__( 'JavaScript is required to pick a lesson video.', 'simple-lms' ) . '</noscript>';
+	}
+
+	/**
+	 * Persist the selected lesson video ID with the lesson.
+	 *
+	 * @param int      $post_id Lesson post ID.
+	 * @param \WP_Post $post    Lesson post.
+	 * @return void
+	 */
+	public static function save_video_meta( int $post_id, \WP_Post $post ): void {
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+			return;
+		}
+		if ( ! isset( $_POST['slms_video_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['slms_video_nonce'] ) ), 'slms_save_video' ) ) {
+			return;
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) || ! isset( $_POST['slms_lesson_video_id'] ) ) {
+			return;
+		}
+
+		update_post_meta( $post_id, '_lms_presto_video_id', absint( $_POST['slms_lesson_video_id'] ) );
+	}
+
+	/**
+	 * Enqueue the React video picker only on the lesson edit screen.
+	 *
+	 * @param string $hook_suffix Current admin page hook.
+	 * @return void
+	 */
+	public static function enqueue_video_picker( string $hook_suffix ): void {
+		if ( ! in_array( $hook_suffix, array( 'post.php', 'post-new.php' ), true ) ) {
+			return;
+		}
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || self::LESSON !== $screen->post_type ) {
+			return;
+		}
+		$asset = SIMPLE_LMS_DIR . 'build/admin/lesson-video.js';
+		if ( ! file_exists( $asset ) ) {
+			return;
+		}
+
+		// The picker shares a React chunk with the settings bundle, so it loads as an ES module.
+		wp_enqueue_script_module(
+			'simple-lms-lesson-video',
+			SIMPLE_LMS_URL . 'build/admin/lesson-video.js',
+			array(),
+			(string) filemtime( $asset )
+		);
+	}
+
+	/**
+	 * Print the picker configuration as a classic footer script.
+	 *
+	 * Script modules are deferred, so a classic inline script printed in the
+	 * footer always runs first. Inline data attached to a module handle is not
+	 * reliably printed, which left the picker without configuration.
+	 *
+	 * @return void
+	 */
+	public static function print_video_picker_config(): void {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || self::LESSON !== $screen->post_type ) {
+			return;
+		}
+		$asset = SIMPLE_LMS_DIR . 'build/admin/lesson-video.js';
+		if ( ! file_exists( $asset ) ) {
+			return;
+		}
+
+		$post_id  = isset( $GLOBALS['post']->ID ) ? absint( $GLOBALS['post']->ID ) : 0;
+		$video_id = $post_id > 0 ? absint( get_post_meta( $post_id, '_lms_presto_video_id', true ) ) : 0;
+		$style    = SIMPLE_LMS_DIR . 'build/admin/lesson-video.css';
+		$config   = array(
+			'restUrl'       => esc_url_raw( rest_url( Rest_API::NAMESPACE ) ),
+			'nonce'         => wp_create_nonce( 'wp_rest' ),
+			'cssUrl'        => file_exists( $style ) ? esc_url_raw( SIMPLE_LMS_URL . 'build/admin/lesson-video.css?ver=' . (string) filemtime( $style ) ) : '',
+			'videoId'       => $video_id,
+			'videoTitle'    => $video_id > 0 ? get_the_title( $video_id ) : '',
+			'libraryActive' => post_type_exists( 'pp_video_block' ),
+		);
+
+		echo '<script>window.simpleLMSLessonVideo = ' . wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP ) . ';</script>';
+	}
+
+	/**
 	 * Register one protected post meta field.
 	 *
 	 * @param string $post_type Post type.
@@ -278,7 +454,7 @@ final class Post_Types {
 				'type'              => $type,
 				'single'            => true,
 				'show_in_rest'      => true,
-				'sanitize_callback' => 'array' === $type ? array( __CLASS__, 'sanitize_ids' ) : null,
+				'sanitize_callback' => 'array' === $type ? array( __CLASS__, 'sanitize_ids' ) : ( 'integer' === $type ? 'absint' : null ),
 				'auth_callback'     => static fn(): bool => current_user_can( 'edit_posts' ),
 			)
 		);

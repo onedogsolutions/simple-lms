@@ -133,7 +133,7 @@ final class Shortcodes {
 				continue;
 			}
 
-			$url = Progress::certificate_url( $course_id );
+			$url = Providers::certificate_url( $course_id );
 			$output .= '<li>';
 			$output .= '<span>' . esc_html( get_the_title( $course_id ) ) . '</span>';
 			if ( '' !== $url ) {
@@ -159,7 +159,7 @@ final class Shortcodes {
 		$label     = __( 'View course', 'simple-lms' );
 
 		if ( $progress['complete'] ) {
-			$verification_url = Gravity_Forms::verification_url( $course->ID );
+			$verification_url = Providers::verification_url( $course->ID );
 			if ( '' !== $verification_url ) {
 				$url   = $verification_url;
 				$label = __( 'Get certificate', 'simple-lms' );
