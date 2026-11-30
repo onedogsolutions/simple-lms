@@ -4,7 +4,7 @@
     'name' => 'simple-lms/simple-lms',
     'pretty_version' => 'dev-main',
     'version' => 'dev-main',
-    'reference' => '96f54bf6a0311bccb84a20131a55c500063329eb',
+    'reference' => '7eb168c15b1bb5d0469d88d7f98eac08d3999d2e',
     'type' => 'wordpress-plugin',
     'install_path' => __DIR__ . '/../',
     'aliases' => 

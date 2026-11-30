@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Stores native SimpleLMS settings and integration identifiers.
  */
-final class Settings {
+final class SLMS_Settings {
 	public const COURSE_POST_TYPE = 'slms_course';
 	public const LESSON_POST_TYPE = 'slms_lesson';
 	public const ENROLLMENT_META = '_slms_enrolled_courses';

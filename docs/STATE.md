@@ -279,6 +279,31 @@ Pilot fixtures retained for future regressions (published, pilot-prefixed): cour
 
 Cutover gate: staging pass recorded. Course-by-course migration off Gravity Forms / Gravity PDF may now be scheduled, but each cutover still requires separate approval; the live Gravity Form `5` field `18` legacy `/course/...` URL reconciliation and the account-page certificate tab layout remain untouched.
 
+## Cleanup & SLMS prefixing (2026-11-30, approved plan executed)
+
+User-approved cleanup/prefixing plan executed locally and deployed to staging.
+
+Local restructure (all moves via `git mv`, history preserved; changes uncommitted):
+
+- All 13 `includes/class-*.php` files renamed to `includes/class-slms-*.php`; namespaced `SimpleLMS\X` classes converted to global `SLMS_*` classes (`SLMS_Access` … `SLMS_Verification`, including `SLMS_Admin` / `SLMS_Settings` which the plan's 11-file map omitted, and `SLMS_REST_API` acronym casing). The scoped `SimpleLMS\Vendor\` Dompdf namespace is unchanged.
+- Constants standardized: `SIMPLE_LMS_VERSION/FILE/DIR/URL` → `SLMS_VERSION` / `SLMS_PLUGIN_FILE` / `SLMS_PLUGIN_DIR` / `SLMS_PLUGIN_URL`. Bootstrap now registers an `SLMS_` autoloader (`includes/class-{slug}.php`) instead of the manual require list.
+- Public contracts untouched: `simple_lms_*` hooks/shortcodes/options, `simple-lms/v1` REST namespace, `slms_*` CPTs, `_slms_*` meta, `simple_lms_user_has_course_access()` helper.
+- `vendor-prefixed/` → `lib/vendor/` (Strauss `target_directory` updated; `composer install && composer prefix` rebuilds cleanly with both php-font-lib patches applied; zero files dropped at root).
+- `STATE.md` → `docs/STATE.md`; `assets/fonts/` + `assets/images/` created (`.gitkeep`); README updated (layout section, new filenames, `lib/vendor/`, docs link).
+- Dompdf `fontCache`/`tempDir` redirected to `wp-content/uploads/simple-lms/dompdf-cache/` (created via `wp_mkdir_p` with `index.php` silence file); `fontDir` pinned to read-only bundled `lib/vendor/dompdf/dompdf/lib/fonts`.
+- `.distignore` added (dev tooling excluded from deploys); `.gitignore` hardened with root-anchored `dompdf_font_family_cache.php` / `*.afm` / `*.ufm` / `*.ttf` patterns.
+- Local gates: `php tests/run.php` 218 assertions pass (216 prior + 2 new cache-location checks); `npm run build` writes only to `build/`; repo-wide grep shows zero stale unprefixed class/constant/`vendor-prefixed` references outside historical STATE entries. No credentials in tracked files. Local root had no stray fonts/caches; `.novamira-*` scratch remains ignored.
+
+Staging deployment (hash-verified ZIP `babf4605…71ea`, 422 files, 4,440,024 bytes, extracted over `wp-content/plugins/simple-lms/`):
+
+- Pre-deploy audit: staging root already clean (no stray `.ttf`/`.afm`/`.ufm`/cache/scratch files anywhere outside bundled font dirs).
+- Post-extract cleanup: all 13 legacy `includes/class-*.php` deleted; old `vendor-prefixed/` removed (384 entries). `simple_lms_settings` byte-identical. Staging root now exactly: `LICENSE`, `README.md`, `assets/`, `build/`, `includes/`, `lib/`, `simple-lms.php`.
+- Runtime (after 60s OPcache window): all 13 `SLMS_*` classes load; zero legacy `SimpleLMS\X` classes declared; `SLMS_VERSION` defined, old constants gone; all 11 REST routes register; `GET /settings` and `GET /videos` = 200 (27 Media Hub videos); providers remain `gravity_forms` / `gravity_pdf`; Gravity PDF (`GPDFAPI`) coexists, global `Dompdf\Dompdf` never declared.
+- Pilot smoke (fixtures only): `POST /complete` (user 1526, lesson 1900, course 1899) = 200 idempotent; quiz learner payload strips answer keys; one failing quiz attempt under briefly-enabled native provider (score 0, attempt budget now 0) with settings restored byte-identically in-call; pilot PDF renders 18,105 bytes `%PDF-1.7`; HTTPS download = 200 `application/pdf`, unknown code 404, anonymous rejected.
+- Dompdf cache audit: `uploads/simple-lms/dompdf-cache/` contains only `DejaVuSans.ufm.json`, `DejaVuSans-Bold.ufm.json`, `index.php`; zero `dompdf_font_family_cache.php` anywhere in the plugin tree; plugin root clean.
+- Admin: `SLMS_Admin::render_page()` prints mount + `window.simpleLMSAdmin` + `cssUrl`; `GET /courses`, `/lessons`, `/quizzes` all 200. Loopback `wp-admin/admin.php?page=simple-lms` fetches 302 to the site's custom `/login/` gate even with valid session cookies (REST accepts the same credentials) — a staging login-policy limitation for synthetic sessions, not a plugin regression; full wp-admin HTML check needs a real browser session.
+- The deployment ZIP remains in uploads under its sha256 name. Pilot quiz 1901 attempt budget is now exhausted (3 audit records); future submit smoke tests need a fresh pilot quiz or fixture reset.
+
 ## Exact next task
 
-Native quizzes, native certificates, and the provider seam are implemented, locally validated (216 assertions), deployed, and E2E-verified on staging with settings restored to legacy mode. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`) and shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule. Local changes are uncommitted; commit when ready.
+Cleanup and `SLMS` prefixing are complete locally and on staging (218 local assertions; staging runtime/E2E smoke passed; settings untouched in legacy mode). Local changes are uncommitted — commit when ready. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`), a real-browser wp-admin/Settings/Builder session check, shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule.

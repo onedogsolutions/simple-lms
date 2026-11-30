@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -19,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * engine with an HTML print fallback, and resolves download URLs for both
  * native and historical Gravity PDF certificates (dual-read ledger).
  */
-final class Certificates {
+final class SLMS_Certificates {
 	public const RECORDS_META = '_slms_certificates';
 	public const CODE_INDEX   = 'simple_lms_certificate_codes';
 	public const TEMPLATE_META = '_slms_certificate_id';
@@ -40,7 +38,7 @@ final class Certificates {
 	 * @return string gravity_pdf|native_certificate
 	 */
 	public static function provider(): string {
-		return Providers::certificate_provider();
+		return SLMS_Providers::certificate_provider();
 	}
 
 	/**
@@ -68,9 +66,9 @@ final class Certificates {
 	public static function template_for_course( int $course_id ): int {
 		foreach ( array(
 			absint( get_post_meta( absint( $course_id ), self::TEMPLATE_META, true ) ),
-			absint( Settings::get( 'default_certificate_template_id', 0 ) ),
+			absint( SLMS_Settings::get( 'default_certificate_template_id', 0 ) ),
 		) as $template_id ) {
-			if ( $template_id > 0 && Post_Types::CERTIFICATE === get_post_type( $template_id ) && 'publish' === get_post_status( $template_id ) ) {
+			if ( $template_id > 0 && SLMS_Post_Types::CERTIFICATE === get_post_type( $template_id ) && 'publish' === get_post_status( $template_id ) ) {
 				return $template_id;
 			}
 		}
@@ -90,7 +88,7 @@ final class Certificates {
 	public static function issue( int $course_id, int $user_id ): ?array {
 		$course_id = absint( $course_id );
 		$user_id   = absint( $user_id );
-		if ( $course_id < 1 || $user_id < 1 || Post_Types::COURSE !== get_post_type( $course_id ) ) {
+		if ( $course_id < 1 || $user_id < 1 || SLMS_Post_Types::COURSE !== get_post_type( $course_id ) ) {
 			return null;
 		}
 
@@ -110,7 +108,7 @@ final class Certificates {
 			$name = __( 'Student', 'simple-lms' );
 		}
 
-		$verified    = Progress::verified_courses( $user_id );
+		$verified    = SLMS_Progress::verified_courses( $user_id );
 		$verified_at = (string) ( $verified[ $course_id ]['verified_at'] ?? current_time( 'mysql' ) );
 		$code        = wp_generate_uuid4();
 
@@ -231,7 +229,7 @@ final class Certificates {
 	 * @return string
 	 */
 	public static function download_url( string $code ): string {
-		return add_query_arg( '_wpnonce', wp_create_nonce( 'wp_rest' ), rest_url( Rest_API::NAMESPACE . '/certificates/' . rawurlencode( $code ) . '/download' ) );
+		return add_query_arg( '_wpnonce', wp_create_nonce( 'wp_rest' ), rest_url( SLMS_REST_API::NAMESPACE . '/certificates/' . rawurlencode( $code ) . '/download' ) );
 	}
 
 	/**
@@ -260,7 +258,7 @@ final class Certificates {
 		if ( null !== $record ) {
 			return self::download_url( (string) $record['certificate_code'] );
 		}
-		return Progress::certificate_url( $course_id, $user_id );
+		return SLMS_Progress::certificate_url( $course_id, $user_id );
 	}
 
 	/**
@@ -384,11 +382,11 @@ final class Certificates {
 	 * @return string|null PDF bytes.
 	 */
 	public static function render_pdf( array $record ): ?string {
-		if ( ! Settings::get( 'certificate_pdf_enabled', true ) ) {
+		if ( ! SLMS_Settings::get( 'certificate_pdf_enabled', true ) ) {
 			return null;
 		}
 
-		$autoloader = SIMPLE_LMS_DIR . 'vendor-prefixed/autoload.php';
+		$autoloader = SLMS_PLUGIN_DIR . 'lib/vendor/autoload.php';
 		if ( ! class_exists( '\SimpleLMS\Vendor\Dompdf\Dompdf' ) && file_exists( $autoloader ) ) {
 			require_once $autoloader;
 		}
@@ -397,9 +395,20 @@ final class Certificates {
 		}
 
 		try {
+			// Writable Dompdf caches live under uploads so the plugin directory
+			// stays read-only at runtime; bundled fonts are only ever read.
+			$upload_dir = wp_upload_dir();
+			$cache_dir  = trailingslashit( $upload_dir['basedir'] ) . 'simple-lms/dompdf-cache';
+			wp_mkdir_p( $cache_dir );
+			if ( ! file_exists( $cache_dir . '/index.php' ) ) {
+				file_put_contents( $cache_dir . '/index.php', "<?php\n// Silence is golden.\n" );
+			}
+
 			$options = new \SimpleLMS\Vendor\Dompdf\Options();
 			$options->set( 'isRemoteEnabled', true );
-			$options->set( 'tempDir', sys_get_temp_dir() );
+			$options->set( 'fontDir', SLMS_PLUGIN_DIR . 'lib/vendor/dompdf/dompdf/lib/fonts' );
+			$options->set( 'fontCache', $cache_dir );
+			$options->set( 'tempDir', $cache_dir );
 			$dompdf = new \SimpleLMS\Vendor\Dompdf\Dompdf( $options );
 			$dompdf->loadHtml( self::render_html( $record ) );
 			$orientation = 'portrait' === get_post_meta( absint( $record['template_id'] ?? 0 ), '_slms_certificate_orientation', true ) ? 'portrait' : 'landscape';

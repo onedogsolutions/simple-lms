@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Registers the native content schema and its admin columns.
  */
-final class Post_Types {
+final class SLMS_Post_Types {
 	public const COURSE      = 'slms_course';
 	public const LESSON      = 'slms_lesson';
 	public const QUIZ        = 'slms_quiz';
@@ -174,7 +172,7 @@ final class Post_Types {
 		self::register_meta( self::LESSON, '_lms_video_gate_pct', 'integer' );
 
 		// Quiz answer keys must never leak through the core REST meta surface.
-		self::register_meta( self::QUIZ, '_slms_quiz_questions', 'array', false, array( Quizzes::class, 'sanitize_questions' ) );
+		self::register_meta( self::QUIZ, '_slms_quiz_questions', 'array', false, array( SLMS_Quizzes::class, 'sanitize_questions' ) );
 		self::register_meta( self::QUIZ, '_slms_quiz_pass_percentage', 'integer' );
 		self::register_meta( self::QUIZ, '_slms_quiz_max_attempts', 'integer' );
 		self::register_meta( self::QUIZ, '_slms_quiz_require_lessons_complete', 'boolean' );
@@ -237,7 +235,7 @@ final class Post_Types {
 	 */
 	public static function course_column( string $column, int $post_id ): void {
 		if ( 'slms_lessons' === $column ) {
-			$count = count( Relationships::get_course_lesson_ids( $post_id, true ) );
+			$count = count( SLMS_Relationships::get_course_lesson_ids( $post_id, true ) );
 			echo esc_html( number_format_i18n( $count ) );
 			return;
 		}
@@ -279,7 +277,7 @@ final class Post_Types {
 	public static function lesson_column( string $column, int $post_id ): void {
 		if ( 'slms_courses' === $column ) {
 			$links = array();
-			foreach ( Relationships::get_lesson_courses( $post_id, true ) as $course_id ) {
+			foreach ( SLMS_Relationships::get_lesson_courses( $post_id, true ) as $course_id ) {
 				$links[] = sprintf(
 					'<a href="%s">%s <span class="slms-admin-badge">#%d</span></a>',
 					esc_url( (string) get_edit_post_link( $course_id, 'raw' ) ),
@@ -354,7 +352,7 @@ final class Post_Types {
 			return $content;
 		}
 
-		$placement = (string) Settings::get( 'presto_video_placement', 'above' );
+		$placement = (string) SLMS_Settings::get( 'presto_video_placement', 'above' );
 		if ( 'manual' === $placement || ! post_type_exists( 'pp_video_block' ) ) {
 			return $content;
 		}
@@ -448,7 +446,7 @@ final class Post_Types {
 		if ( ! $screen || self::LESSON !== $screen->post_type ) {
 			return;
 		}
-		$asset = SIMPLE_LMS_DIR . 'build/admin/lesson-video.js';
+		$asset = SLMS_PLUGIN_DIR . 'build/admin/lesson-video.js';
 		if ( ! file_exists( $asset ) ) {
 			return;
 		}
@@ -456,7 +454,7 @@ final class Post_Types {
 		// The picker shares a React chunk with the settings bundle, so it loads as an ES module.
 		wp_enqueue_script_module(
 			'simple-lms-lesson-video',
-			SIMPLE_LMS_URL . 'build/admin/lesson-video.js',
+			SLMS_PLUGIN_URL . 'build/admin/lesson-video.js',
 			array(),
 			(string) filemtime( $asset )
 		);
@@ -476,18 +474,18 @@ final class Post_Types {
 		if ( ! $screen || self::LESSON !== $screen->post_type ) {
 			return;
 		}
-		$asset = SIMPLE_LMS_DIR . 'build/admin/lesson-video.js';
+		$asset = SLMS_PLUGIN_DIR . 'build/admin/lesson-video.js';
 		if ( ! file_exists( $asset ) ) {
 			return;
 		}
 
 		$post_id  = isset( $GLOBALS['post']->ID ) ? absint( $GLOBALS['post']->ID ) : 0;
 		$video_id = $post_id > 0 ? absint( get_post_meta( $post_id, '_lms_presto_video_id', true ) ) : 0;
-		$style    = SIMPLE_LMS_DIR . 'build/admin/lesson-video.css';
+		$style    = SLMS_PLUGIN_DIR . 'build/admin/lesson-video.css';
 		$config   = array(
-			'restUrl'       => esc_url_raw( rest_url( Rest_API::NAMESPACE ) ),
+			'restUrl'       => esc_url_raw( rest_url( SLMS_REST_API::NAMESPACE ) ),
 			'nonce'         => wp_create_nonce( 'wp_rest' ),
-			'cssUrl'        => file_exists( $style ) ? esc_url_raw( SIMPLE_LMS_URL . 'build/admin/lesson-video.css?ver=' . (string) filemtime( $style ) ) : '',
+			'cssUrl'        => file_exists( $style ) ? esc_url_raw( SLMS_PLUGIN_URL . 'build/admin/lesson-video.css?ver=' . (string) filemtime( $style ) ) : '',
 			'videoId'       => $video_id,
 			'videoTitle'    => $video_id > 0 ? get_the_title( $video_id ) : '',
 			'libraryActive' => post_type_exists( 'pp_video_block' ),
@@ -564,7 +562,7 @@ final class Post_Types {
 		}
 
 		if ( isset( $_POST['slms_course_quiz_id'] ) ) {
-			Quizzes::bind_course( absint( $_POST['slms_course_quiz_id'] ), $post_id );
+			SLMS_Quizzes::bind_course( absint( $_POST['slms_course_quiz_id'] ), $post_id );
 		}
 		if ( isset( $_POST['slms_course_certificate_id'] ) ) {
 			update_post_meta( $post_id, '_slms_certificate_id', absint( $_POST['slms_course_certificate_id'] ) );

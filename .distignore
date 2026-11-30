@@ -1,0 +1,19 @@
+# Dev-only files excluded from staging uploads and release packages.
+.git/
+.gitignore
+.distignore
+.novamira-*
+bin/
+docs/
+src/
+tests/
+vendor/
+node_modules/
+dist/
+composer.json
+composer.lock
+package.json
+package-lock.json
+vite.config.js
+*.log
+.DS_Store

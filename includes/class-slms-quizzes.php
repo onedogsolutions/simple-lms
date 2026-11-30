@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -18,7 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * immutable attempt audit trail in user meta. Passing attempts converge on
  * the unified `simple_lms_course_verified` contract through Verification.
  */
-final class Quizzes {
+final class SLMS_Quizzes {
 	public const QUESTIONS_META    = '_slms_quiz_questions';
 	public const ATTEMPTS_META     = '_slms_quiz_attempts';
 	public const COURSE_BINDING    = '_slms_quiz_id';
@@ -44,7 +42,7 @@ final class Quizzes {
 	 */
 	public static function quiz_for_course( int $course_id ): int {
 		$quiz_id = absint( get_post_meta( absint( $course_id ), self::COURSE_BINDING, true ) );
-		return $quiz_id > 0 && Post_Types::QUIZ === get_post_type( $quiz_id ) && 'publish' === get_post_status( $quiz_id ) ? $quiz_id : 0;
+		return $quiz_id > 0 && SLMS_Post_Types::QUIZ === get_post_type( $quiz_id ) && 'publish' === get_post_status( $quiz_id ) ? $quiz_id : 0;
 	}
 
 	/**
@@ -55,7 +53,7 @@ final class Quizzes {
 	 */
 	public static function course_for_quiz( int $quiz_id ): int {
 		$course_id = absint( get_post_meta( absint( $quiz_id ), self::REVERSE_BINDING, true ) );
-		return $course_id > 0 && Post_Types::COURSE === get_post_type( $course_id ) ? $course_id : 0;
+		return $course_id > 0 && SLMS_Post_Types::COURSE === get_post_type( $course_id ) ? $course_id : 0;
 	}
 
 	/**
@@ -142,7 +140,7 @@ final class Quizzes {
 		}
 		if ( array_key_exists( 'course_id', $input ) ) {
 			$course_id = absint( $input['course_id'] );
-			if ( $course_id > 0 && Post_Types::COURSE === get_post_type( $course_id ) ) {
+			if ( $course_id > 0 && SLMS_Post_Types::COURSE === get_post_type( $course_id ) ) {
 				self::bind_course( $quiz_id, $course_id );
 			} else {
 				$previous_course = self::course_for_quiz( $quiz_id );
@@ -376,19 +374,19 @@ final class Quizzes {
 		$quiz_id = absint( $quiz_id );
 		$user_id = $user_id > 0 ? $user_id : get_current_user_id();
 
-		if ( 'native_quiz' !== Providers::verification_provider() ) {
+		if ( 'native_quiz' !== SLMS_Providers::verification_provider() ) {
 			return new \WP_Error( 'simple_lms_quiz_disabled', __( 'Native quizzes are not enabled on this site.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
-		if ( $quiz_id < 1 || Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
+		if ( $quiz_id < 1 || SLMS_Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
 			return new \WP_Error( 'simple_lms_quiz_missing', __( 'The quiz is not available.', 'simple-lms' ), array( 'status' => 404 ) );
 		}
 
 		$config    = self::config( $quiz_id );
 		$course_id = $config['course_id'];
-		if ( $course_id < 1 || ! Access::can_access( $course_id, $user_id ) ) {
+		if ( $course_id < 1 || ! SLMS_Access::can_access( $course_id, $user_id ) ) {
 			return new \WP_Error( 'simple_lms_quiz_no_access', __( 'Your account does not have access to this course.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
-		if ( $config['require_lessons_complete'] && ! Progress::course_progress( $course_id, $user_id )['complete'] ) {
+		if ( $config['require_lessons_complete'] && ! SLMS_Progress::course_progress( $course_id, $user_id )['complete'] ) {
 			return new \WP_Error( 'simple_lms_quiz_locked', __( 'Complete every lesson before submitting the quiz.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
 
@@ -433,7 +431,7 @@ final class Quizzes {
 		do_action( 'simple_lms_quiz_attempt_submitted', $attempt, $user_id );
 
 		if ( $result['passed'] ) {
-			Verification::verify(
+			SLMS_Verification::verify(
 				$course_id,
 				$user_id,
 				array(
@@ -453,7 +451,7 @@ final class Quizzes {
 			'pass_percentage'    => $config['pass_percentage'],
 			'attempts_used'      => $used + 1,
 			'attempts_remaining' => $config['max_attempts'] > 0 ? max( 0, $config['max_attempts'] - $used - 1 ) : null,
-			'certificate_url'    => $result['passed'] ? Providers::certificate_url( $course_id, $user_id ) : '',
+			'certificate_url'    => $result['passed'] ? SLMS_Providers::certificate_url( $course_id, $user_id ) : '',
 		);
 	}
 
@@ -468,20 +466,20 @@ final class Quizzes {
 		$quiz_id = absint( $quiz_id );
 		$user_id = $user_id > 0 ? $user_id : get_current_user_id();
 
-		if ( $quiz_id < 1 || Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
+		if ( $quiz_id < 1 || SLMS_Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
 			return new \WP_Error( 'simple_lms_quiz_missing', __( 'The quiz is not available.', 'simple-lms' ), array( 'status' => 404 ) );
 		}
 
 		$config    = self::config( $quiz_id );
 		$course_id = $config['course_id'];
-		if ( $course_id < 1 || ! Access::can_access( $course_id, $user_id ) ) {
+		if ( $course_id < 1 || ! SLMS_Access::can_access( $course_id, $user_id ) ) {
 			return new \WP_Error( 'simple_lms_quiz_no_access', __( 'Your account does not have access to this course.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
 
-		$progress = Progress::course_progress( $course_id, $user_id );
+		$progress = SLMS_Progress::course_progress( $course_id, $user_id );
 		$locked   = $config['require_lessons_complete'] && ! $progress['complete'];
 		$used     = count( self::attempts( $user_id, $quiz_id ) );
-		$verified = Progress::is_verified( $course_id, $user_id );
+		$verified = SLMS_Progress::is_verified( $course_id, $user_id );
 
 		return array(
 			'id'                       => $quiz_id,
@@ -497,7 +495,7 @@ final class Quizzes {
 			'lock_reason'              => $locked ? __( 'Complete every lesson to unlock the quiz.', 'simple-lms' ) : '',
 			'progress'                 => $progress,
 			'verified'                 => $verified,
-			'certificate_url'          => $verified ? Providers::certificate_url( $course_id, $user_id ) : '',
+			'certificate_url'          => $verified ? SLMS_Providers::certificate_url( $course_id, $user_id ) : '',
 		);
 	}
 
@@ -534,7 +532,7 @@ final class Quizzes {
 	 * @return string
 	 */
 	public static function filter_course_content( string $content ): string {
-		if ( ! is_singular( Post_Types::COURSE ) || 'native_quiz' !== Providers::verification_provider() ) {
+		if ( ! is_singular( SLMS_Post_Types::COURSE ) || 'native_quiz' !== SLMS_Providers::verification_provider() ) {
 			return $content;
 		}
 		$course_id = absint( get_queried_object_id() );
@@ -555,7 +553,7 @@ final class Quizzes {
 	 */
 	public static function render_quiz( int $quiz_id, int $course_id = 0 ): string {
 		$quiz_id = absint( $quiz_id );
-		if ( $quiz_id < 1 || Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
+		if ( $quiz_id < 1 || SLMS_Post_Types::QUIZ !== get_post_type( $quiz_id ) || 'publish' !== get_post_status( $quiz_id ) ) {
 			return '';
 		}
 		$course_id = $course_id > 0 ? absint( $course_id ) : self::course_for_quiz( $quiz_id );
@@ -579,13 +577,13 @@ final class Quizzes {
 	 * @return void
 	 */
 	public static function register_assets(): void {
-		$script = SIMPLE_LMS_DIR . 'build/frontend/quiz.js';
+		$script = SLMS_PLUGIN_DIR . 'build/frontend/quiz.js';
 		if ( file_exists( $script ) ) {
-			wp_register_script( 'simple-lms-quiz', SIMPLE_LMS_URL . 'build/frontend/quiz.js', array(), (string) filemtime( $script ), true );
+			wp_register_script( 'simple-lms-quiz', SLMS_PLUGIN_URL . 'build/frontend/quiz.js', array(), (string) filemtime( $script ), true );
 		}
-		$style = SIMPLE_LMS_DIR . 'build/frontend/quiz.css';
+		$style = SLMS_PLUGIN_DIR . 'build/frontend/quiz.css';
 		if ( file_exists( $style ) ) {
-			wp_register_style( 'simple-lms-quiz', SIMPLE_LMS_URL . 'build/frontend/quiz.css', array(), (string) filemtime( $style ) );
+			wp_register_style( 'simple-lms-quiz', SLMS_PLUGIN_URL . 'build/frontend/quiz.css', array(), (string) filemtime( $style ) );
 		}
 	}
 
@@ -609,7 +607,7 @@ final class Quizzes {
 			'simple-lms-quiz',
 			'simpleLMSQuiz',
 			array(
-				'restUrl'  => esc_url_raw( rest_url( Rest_API::NAMESPACE ) ),
+				'restUrl'  => esc_url_raw( rest_url( SLMS_REST_API::NAMESPACE ) ),
 				'nonce'    => wp_create_nonce( 'wp_rest' ),
 				'quizId'   => absint( $quiz_id ),
 				'courseId' => absint( $course_id ),

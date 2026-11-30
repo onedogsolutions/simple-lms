@@ -28,7 +28,7 @@
   },
   "extra": {
     "strauss": {
-      "target_directory": "vendor-prefixed",
+      "target_directory": "lib/vendor",
       "namespace_prefix": "SimpleLMS\\Vendor\\",
       "classmap_prefix": "SimpleLMS_Vendor_",
       "constant_prefix": "SLMS_V_",

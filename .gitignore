@@ -55,3 +55,11 @@ wp-config.php
 
 # Local Novamira staging operational scripts and test output (never publish)
 /.novamira-*
+
+# Stray Dompdf font caches / metrics must never land in the plugin root
+# (runtime caches are redirected to wp-content/uploads/simple-lms/dompdf-cache/).
+/dompdf_font_family_cache.php
+/*.afm
+/*.ufm
+/*.ttf
+.DS_Store

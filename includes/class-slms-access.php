@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Resolves native enrollment with optional commerce and membership adapters.
  */
-final class Access {
+final class SLMS_Access {
 	private static array $cache = array();
 
 	/**
@@ -36,12 +34,12 @@ final class Access {
 	public static function register_meta(): void {
 		register_meta(
 			'user',
-			Settings::ENROLLMENT_META,
+			SLMS_Settings::ENROLLMENT_META,
 			array(
 				'type'              => 'array',
 				'single'            => true,
 				'show_in_rest'      => false,
-				'sanitize_callback' => array( Relationships::class, 'normalize_ids' ),
+				'sanitize_callback' => array( SLMS_Relationships::class, 'normalize_ids' ),
 				'auth_callback'     => static fn(): bool => current_user_can( 'manage_options' ),
 			)
 		);
@@ -58,7 +56,7 @@ final class Access {
 		$course_id = absint( $course_id );
 		$user_id   = $user_id > 0 ? $user_id : get_current_user_id();
 
-		if ( $course_id < 1 || $user_id < 1 || Post_Types::COURSE !== get_post_type( $course_id )
+		if ( $course_id < 1 || $user_id < 1 || SLMS_Post_Types::COURSE !== get_post_type( $course_id )
 			|| 'publish' !== get_post_status( $course_id ) ) {
 			return false;
 		}
@@ -68,7 +66,7 @@ final class Access {
 			return self::$cache[ $cache_key ];
 		}
 
-		$allowed = match ( (string) Settings::get( 'access_method', 'native' ) ) {
+		$allowed = match ( (string) SLMS_Settings::get( 'access_method', 'native' ) ) {
 			'native'       => self::from_native( $course_id, $user_id ),
 			'logged_in'    => true,
 			'woocommerce'  => self::from_woocommerce( $course_id, $user_id ),
@@ -102,7 +100,7 @@ final class Access {
 		$added   = array();
 		foreach ( $course_ids as $course_id ) {
 			$course_id = absint( $course_id );
-			if ( Post_Types::COURSE === get_post_type( $course_id ) && ! in_array( $course_id, $current, true ) ) {
+			if ( SLMS_Post_Types::COURSE === get_post_type( $course_id ) && ! in_array( $course_id, $current, true ) ) {
 				$current[] = $course_id;
 				$added[]   = $course_id;
 			}
@@ -111,7 +109,7 @@ final class Access {
 			return true;
 		}
 
-		$written = update_user_meta( $user_id, Settings::ENROLLMENT_META, array_values( array_unique( $current ) ) );
+		$written = update_user_meta( $user_id, SLMS_Settings::ENROLLMENT_META, array_values( array_unique( $current ) ) );
 		if ( false === $written && self::enrolled_course_ids( $user_id, true ) !== $current ) {
 			return false;
 		}
@@ -138,7 +136,7 @@ final class Access {
 		if ( empty( $removed ) ) {
 			return true;
 		}
-		$written = update_user_meta( $user_id, Settings::ENROLLMENT_META, $desired );
+		$written = update_user_meta( $user_id, SLMS_Settings::ENROLLMENT_META, $desired );
 		if ( false === $written && self::enrolled_course_ids( $user_id, true ) !== $desired ) {
 			return false;
 		}
@@ -159,7 +157,7 @@ final class Access {
 		if ( $refresh ) {
 			wp_cache_delete( $user_id, 'user_meta' );
 		}
-		return Relationships::normalize_ids( get_user_meta( $user_id, Settings::ENROLLMENT_META, true ) );
+		return SLMS_Relationships::normalize_ids( get_user_meta( $user_id, SLMS_Settings::ENROLLMENT_META, true ) );
 	}
 
 	/**
@@ -174,13 +172,13 @@ final class Access {
 			return array();
 		}
 
-		$method = (string) Settings::get( 'access_method', 'native' );
+		$method = (string) SLMS_Settings::get( 'access_method', 'native' );
 		if ( 'native' === $method ) {
 			$values = self::enrolled_course_ids( $user_id );
 		} elseif ( 'logged_in' === $method ) {
 			$values = get_posts(
 				array(
-					'post_type'      => Post_Types::COURSE,
+					'post_type'      => SLMS_Post_Types::COURSE,
 					'post_status'    => 'publish',
 					'posts_per_page' => -1,
 					'fields'         => 'ids',
@@ -197,8 +195,8 @@ final class Access {
 		$course_ids = array_values(
 			array_unique(
 				array_filter(
-					Relationships::normalize_ids( $values ),
-					static fn( int $id ): bool => Post_Types::COURSE === get_post_type( $id )
+					SLMS_Relationships::normalize_ids( $values ),
+					static fn( int $id ): bool => SLMS_Post_Types::COURSE === get_post_type( $id )
 						&& 'publish' === get_post_status( $id )
 				)
 			)
@@ -245,7 +243,7 @@ final class Access {
 		if ( ! function_exists( 'wc_get_orders' ) || ! function_exists( 'wc_get_order_statuses' ) ) {
 			return array();
 		}
-		$meta_key = (string) Settings::get( 'woocommerce_course_meta', '_slms_course_id' );
+		$meta_key = (string) SLMS_Settings::get( 'woocommerce_course_meta', '_slms_course_id' );
 		$statuses = array_values(
 			array_diff(
 				array_keys( wc_get_order_statuses() ),
@@ -269,8 +267,8 @@ final class Access {
 			foreach ( $order->get_items() as $item ) {
 				$course_ids = array_merge(
 					$course_ids,
-					Relationships::normalize_ids( get_post_meta( $item->get_product_id(), $meta_key, true ) ),
-					Relationships::normalize_ids( $item->get_meta( $meta_key ) )
+					SLMS_Relationships::normalize_ids( get_post_meta( $item->get_product_id(), $meta_key, true ) ),
+					SLMS_Relationships::normalize_ids( $item->get_meta( $meta_key ) )
 				);
 			}
 		}
@@ -298,11 +296,11 @@ final class Access {
 		if ( ! function_exists( 'pmpro_getMembershipLevelsForUser' ) ) {
 			return array();
 		}
-		$meta_key   = (string) Settings::get( 'pmpro_course_meta', '_slms_course_ids' );
+		$meta_key   = (string) SLMS_Settings::get( 'pmpro_course_meta', '_slms_course_ids' );
 		$course_ids = array();
 		foreach ( (array) pmpro_getMembershipLevelsForUser( $user_id ) as $level ) {
 			$level_id = is_object( $level ) ? (int) $level->ID : (int) $level;
-			$course_ids = array_merge( $course_ids, Relationships::normalize_ids( get_post_meta( $level_id, $meta_key, true ) ) );
+			$course_ids = array_merge( $course_ids, SLMS_Relationships::normalize_ids( get_post_meta( $level_id, $meta_key, true ) ) );
 		}
 		return array_values( array_unique( $course_ids ) );
 	}

@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace {
 	define( 'ABSPATH', __DIR__ );
-	define( 'SIMPLE_LMS_VERSION', '0.1.0' );
-	define( 'SIMPLE_LMS_DIR', dirname( __DIR__ ) . '/' );
-	define( 'SIMPLE_LMS_URL', 'https://example.test/wp-content/plugins/simple-lms/' );
+	define( 'SLMS_VERSION', '0.1.0' );
+	define( 'SLMS_PLUGIN_DIR', dirname( __DIR__ ) . '/' );
+	define( 'SLMS_PLUGIN_URL', 'https://example.test/wp-content/plugins/simple-lms/' );
 
 	final class WP_Post {
 		public function __construct(
@@ -378,6 +378,15 @@ namespace {
 	function untrailingslashit( string $value ): string {
 		return rtrim( $value, '/' );
 	}
+	function trailingslashit( string $value ): string {
+		return rtrim( $value, '/' ) . '/';
+	}
+	function wp_upload_dir(): array {
+		return array( 'basedir' => sys_get_temp_dir() . '/slms-test-uploads', 'baseurl' => 'https://example.test/uploads' );
+	}
+	function wp_mkdir_p( string $dir ): bool {
+		return is_dir( $dir ) || mkdir( $dir, 0755, true );
+	}
 	function is_singular( string $type ): bool {
 		return ( $GLOBALS['slms_singular'] ?? '' ) === $type;
 	}
@@ -397,31 +406,20 @@ namespace {
 		return (string) json_encode( $data, $flags );
 	}
 
-	require_once dirname( __DIR__ ) . '/includes/class-settings.php';
-	require_once dirname( __DIR__ ) . '/includes/class-post-types.php';
-	require_once dirname( __DIR__ ) . '/includes/class-relationships.php';
-	require_once dirname( __DIR__ ) . '/includes/class-access.php';
-	require_once dirname( __DIR__ ) . '/includes/class-progress.php';
-	require_once dirname( __DIR__ ) . '/includes/class-providers.php';
-	require_once dirname( __DIR__ ) . '/includes/class-verification.php';
-	require_once dirname( __DIR__ ) . '/includes/class-quizzes.php';
-	require_once dirname( __DIR__ ) . '/includes/class-certificates.php';
-	require_once dirname( __DIR__ ) . '/includes/class-gravity-forms.php';
-	require_once dirname( __DIR__ ) . '/includes/class-rest-api.php';
-	require_once dirname( __DIR__ ) . '/includes/class-shortcodes.php';
-	require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-settings.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-post-types.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-relationships.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-access.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-progress.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-providers.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-verification.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-quizzes.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-certificates.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-gravity-forms.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-rest-api.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-shortcodes.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-admin.php';
 
-	use SimpleLMS\Access;
-	use SimpleLMS\Certificates;
-	use SimpleLMS\Post_Types;
-	use SimpleLMS\Progress;
-	use SimpleLMS\Providers;
-	use SimpleLMS\Quizzes;
-	use SimpleLMS\Relationships;
-	use SimpleLMS\Rest_API;
-	use SimpleLMS\Settings;
-	use SimpleLMS\Shortcodes;
-	use SimpleLMS\Verification;
 
 	function check( bool $condition, string $message ): void {
 		++$GLOBALS['slms_assertions'];
@@ -436,7 +434,7 @@ namespace {
 		$GLOBALS['slms_posts'][ $id ] = new WP_Post( $id, $type, $status, 0, $title );
 	}
 
-	$defaults = Settings::defaults();
+	$defaults = SLMS_Settings::defaults();
 	same( 'slms_course', $defaults['course_post_type'], 'Native course CPT should be the default.' );
 	same( 'slms_lesson', $defaults['lesson_post_type'], 'Native lesson CPT should be the default.' );
 	same( '_slms_enrolled_courses', $defaults['enrollment_meta_key'], 'Native enrollment meta should be the default.' );
@@ -449,14 +447,14 @@ namespace {
 		'relationship_mode' => 'post_parent',
 		'access_method'     => 'pods',
 	);
-	same( 'slms_course', Settings::get( 'course_post_type' ), 'Saved legacy CPT settings must not override the native schema.' );
-	same( 'native', Settings::get( 'access_method' ), 'Invalid saved access methods should fall back to native enrollment.' );
+	same( 'slms_course', SLMS_Settings::get( 'course_post_type' ), 'Saved legacy CPT settings must not override the native schema.' );
+	same( 'native', SLMS_Settings::get( 'access_method' ), 'Invalid saved access methods should fall back to native enrollment.' );
 	$GLOBALS['slms_options'] = array();
 
-	Post_Types::register();
+	SLMS_Post_Types::register();
 	check( isset( $GLOBALS['slms_post_types']['slms_course'], $GLOBALS['slms_post_types']['slms_lesson'] ), 'Both native CPTs should register.' );
 	$GLOBALS['slms_rewrite_flushes'] = 0;
-	Post_Types::activate();
+	SLMS_Post_Types::activate();
 	same( 1, $GLOBALS['slms_rewrite_flushes'], 'Activation should persist native CPT rewrite rules.' );
 	same( true, $GLOBALS['slms_post_types']['slms_course']['show_in_rest'], 'Courses should support the REST API.' );
 	same( 'courses', $GLOBALS['slms_post_types']['slms_course']['rewrite']['slug'], 'Course archive should use /courses/.' );
@@ -467,7 +465,7 @@ namespace {
 		'courses/sample-course/?$'               => 'index.php?post_type=slms_course&name=$matches[1]',
 		'uncollided-page/?$'                     => 'index.php?pagename=uncollided-page',
 	);
-	$preferred_rewrite_rules = Post_Types::prefer_course_archive( $legacy_rewrite_rules );
+	$preferred_rewrite_rules = SLMS_Post_Types::prefer_course_archive( $legacy_rewrite_rules );
 	same( 'index.php?post_type=slms_course', $preferred_rewrite_rules['courses/?$'], 'Native courses should win the archive root rewrite collision.' );
 	same( 'index.php?post_type=slms_course&paged=$matches[1]', $preferred_rewrite_rules['courses/page/([0-9]{1,})/?$'], 'Native courses should win paginated archive routing.' );
 	same(
@@ -479,7 +477,7 @@ namespace {
 	same( 'index.php?pagename=uncollided-page', $preferred_rewrite_rules['uncollided-page/?$'], 'Unrelated rewrite rules should remain untouched.' );
 	check( in_array( 'excerpt', $GLOBALS['slms_post_types']['slms_lesson']['supports'], true ), 'Lessons should support excerpts.' );
 	check( isset( $GLOBALS['slms_meta_fields']['slms_course']['_slms_lesson_ids'] ), 'Ordered lesson meta should be registered.' );
-	Access::register_meta();
+	SLMS_Access::register_meta();
 	check( isset( $GLOBALS['slms_meta_fields']['user']['_slms_enrolled_courses'] ), 'Native enrollment meta should be registered.' );
 
 	slms_post( 1, 'slms_course', '10 Hour Course' );
@@ -493,77 +491,77 @@ namespace {
 	$GLOBALS['slms_post_meta'][202]['lesson_video']         = '[presto_player id=921]';
 	$GLOBALS['slms_posts'][202]->post_content              = 'Intro [presto_player id=921] outro';
 
-	same( 920, Post_Types::presto_video_id( 201 ), 'Native Presto IDs should resolve.' );
-	same( 921, Post_Types::presto_video_id( 202 ), 'Legacy Presto embeds should resolve without Pods.' );
-	check( Relationships::set_course_lesson_ids( 1, array( 201, 202, 201 ) ), 'Course curriculum should save.' );
-	check( Relationships::set_course_lesson_ids( 2, array( 202, 203 ) ), 'Shared curriculum should save.' );
-	check( Relationships::set_course_lesson_ids( 3, array( 202 ) ), 'Third shared curriculum should save.' );
-	same( array( 201, 202 ), Relationships::get_course_lesson_ids( 1 ), 'Curriculum order should be preserved and deduplicated.' );
-	same( array( 1, 2, 3 ), Relationships::get_lesson_courses( 202 ), 'Reverse lookup should resolve every sharing course.' );
+	same( 920, SLMS_Post_Types::presto_video_id( 201 ), 'Native Presto IDs should resolve.' );
+	same( 921, SLMS_Post_Types::presto_video_id( 202 ), 'Legacy Presto embeds should resolve without Pods.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 1, array( 201, 202, 201 ) ), 'Course curriculum should save.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 2, array( 202, 203 ) ), 'Shared curriculum should save.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 3, array( 202 ) ), 'Third shared curriculum should save.' );
+	same( array( 201, 202 ), SLMS_Relationships::get_course_lesson_ids( 1 ), 'Curriculum order should be preserved and deduplicated.' );
+	same( array( 1, 2, 3 ), SLMS_Relationships::get_lesson_courses( 202 ), 'Reverse lookup should resolve every sharing course.' );
 	$GLOBALS['slms_query_count'] = 0;
-	Relationships::get_lesson_courses( 202 );
+	SLMS_Relationships::get_lesson_courses( 202 );
 	same( 0, $GLOBALS['slms_query_count'], 'Reverse lookup should be O(1) meta access without a course scan.' );
-	check( str_contains( Relationships::lesson_url( 202, 2 ), 'course_id=2' ), 'Lesson links should carry their course context.' );
-	check( Relationships::set_course_lesson_ids( 1, array( 202, 201 ) ), 'Curriculum reorder should save.' );
-	same( array( 1, 2, 3 ), Relationships::get_lesson_courses( 202 ), 'Reordering must not duplicate reverse assignments.' );
-	check( Relationships::set_course_lesson_ids( 1, array( 201 ) ), 'Removing a shared lesson should save.' );
-	same( array( 2, 3 ), Relationships::get_lesson_courses( 202 ), 'Removing one course must preserve the other reverse links.' );
-	check( Relationships::set_course_lesson_ids( 1, array( 201, 202 ) ), 'Restore shared lesson for progress tests.' );
+	check( str_contains( SLMS_Relationships::lesson_url( 202, 2 ), 'course_id=2' ), 'Lesson links should carry their course context.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 1, array( 202, 201 ) ), 'Curriculum reorder should save.' );
+	same( array( 1, 2, 3 ), SLMS_Relationships::get_lesson_courses( 202 ), 'Reordering must not duplicate reverse assignments.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 1, array( 201 ) ), 'Removing a shared lesson should save.' );
+	same( array( 2, 3 ), SLMS_Relationships::get_lesson_courses( 202 ), 'Removing one course must preserve the other reverse links.' );
+	check( SLMS_Relationships::set_course_lesson_ids( 1, array( 201, 202 ) ), 'Restore shared lesson for progress tests.' );
 
-	check( Access::enroll_user( 1, array( 1, 2, 3 ) ), 'Native enrollment should be written.' );
-	same( array( 1, 2, 3 ), Access::enrolled_course_ids( 1 ), 'Enrollment IDs should normalize.' );
-	same( true, Access::can_access( 2, 1 ), 'Enrolled users should access their courses.' );
-	check( Access::enroll_user( 1, array( 2 ) ), 'Repeated enrollment should be idempotent.' );
-	same( array( 1, 2, 3 ), Access::enrolled_course_ids( 1 ), 'Repeated enrollment must not duplicate IDs.' );
+	check( SLMS_Access::enroll_user( 1, array( 1, 2, 3 ) ), 'Native enrollment should be written.' );
+	same( array( 1, 2, 3 ), SLMS_Access::enrolled_course_ids( 1 ), 'Enrollment IDs should normalize.' );
+	same( true, SLMS_Access::can_access( 2, 1 ), 'Enrolled users should access their courses.' );
+	check( SLMS_Access::enroll_user( 1, array( 2 ) ), 'Repeated enrollment should be idempotent.' );
+	same( array( 1, 2, 3 ), SLMS_Access::enrolled_course_ids( 1 ), 'Repeated enrollment must not duplicate IDs.' );
 
 	$GLOBALS['slms_actions_run'] = array();
-	check( Progress::mark_lesson_complete( 202, 2, 1 ), 'A shared lesson should complete in an explicit course context.' );
-	same( array( 202 ), Progress::completed_lesson_ids( 1 ), 'Completion should be keyed by the canonical lesson ID.' );
-	same( array( 201, 202 ), Progress::lesson_ids_for_course( 1 ), 'Progress alias should use native ordered relationships.' );
-	same( 1, Progress::course_progress( 1, 1 )['completed'], 'Canonical completion should count in every sharing course.' );
-	same( 1, Progress::course_progress( 2, 1 )['completed'], 'Canonical completion should count in the active 8-hour course.' );
-	same( true, Progress::course_progress( 3, 1 )['complete'], 'A one-lesson sharing course should complete from the shared lesson.' );
-	check( Progress::mark_lesson_complete( 202, 2, 1 ), 'Repeated completion in another context should remain idempotent.' );
+	check( SLMS_Progress::mark_lesson_complete( 202, 2, 1 ), 'A shared lesson should complete in an explicit course context.' );
+	same( array( 202 ), SLMS_Progress::completed_lesson_ids( 1 ), 'Completion should be keyed by the canonical lesson ID.' );
+	same( array( 201, 202 ), SLMS_Progress::lesson_ids_for_course( 1 ), 'Progress alias should use native ordered relationships.' );
+	same( 1, SLMS_Progress::course_progress( 1, 1 )['completed'], 'Canonical completion should count in every sharing course.' );
+	same( 1, SLMS_Progress::course_progress( 2, 1 )['completed'], 'Canonical completion should count in the active 8-hour course.' );
+	same( true, SLMS_Progress::course_progress( 3, 1 )['complete'], 'A one-lesson sharing course should complete from the shared lesson.' );
+	check( SLMS_Progress::mark_lesson_complete( 202, 2, 1 ), 'Repeated completion in another context should remain idempotent.' );
 	same( 1, count( $GLOBALS['slms_user_meta'][1]['_slms_completed_lessons'] ), 'Repeated shared completion must not create duplicate lesson records.' );
-	$next = Progress::get_next_step_url( 2, 202, 1 );
+	$next = SLMS_Progress::get_next_step_url( 2, 202, 1 );
 	check( str_contains( $next, 'lesson' ) && str_contains( $next, 'course_id=2' ), 'Next step must stay in the 8-hour course context.' );
 	check( ! str_contains( $next, '10-hour' ), 'Next step must not jump to the 10-hour course.' );
-	check( Progress::mark_lesson_complete( 201, 1, 1 ), 'First course lesson should complete.' );
-	same( true, Progress::course_progress( 1, 1 )['complete'], 'The 10-hour fixture course should complete.' );
-	check( Progress::mark_lesson_complete( 203, 2, 1 ), 'Second course final lesson should complete.' );
-	same( true, Progress::course_progress( 2, 1 )['complete'], 'The 8-hour fixture course should complete.' );
-	check( str_contains( Progress::get_next_step_url( 2, 203, 1 ), 'simple_lms_course=2' ), 'Completed courses should advance to their own verification URL.' );
+	check( SLMS_Progress::mark_lesson_complete( 201, 1, 1 ), 'First course lesson should complete.' );
+	same( true, SLMS_Progress::course_progress( 1, 1 )['complete'], 'The 10-hour fixture course should complete.' );
+	check( SLMS_Progress::mark_lesson_complete( 203, 2, 1 ), 'Second course final lesson should complete.' );
+	same( true, SLMS_Progress::course_progress( 2, 1 )['complete'], 'The 8-hour fixture course should complete.' );
+	check( str_contains( SLMS_Progress::get_next_step_url( 2, 203, 1 ), 'simple_lms_course=2' ), 'Completed courses should advance to their own verification URL.' );
 
 	$GLOBALS['slms_current_user'] = 99;
-	same( false, Progress::mark_lesson_complete( 202, 2, 99 ), 'Unenrolled users must not complete lessons.' );
-	same( false, Progress::mark_lesson_complete( 202, 1, 99 ), 'An unrelated user must not receive shared completion.' );
+	same( false, SLMS_Progress::mark_lesson_complete( 202, 2, 99 ), 'Unenrolled users must not complete lessons.' );
+	same( false, SLMS_Progress::mark_lesson_complete( 202, 1, 99 ), 'An unrelated user must not receive shared completion.' );
 	$GLOBALS['slms_current_user'] = 1;
-	check( Access::unenroll_user( 1, array( 3 ) ), 'Native unenrollment should work.' );
-	same( false, Access::can_access( 3, 1 ), 'Removed enrollment should revoke access.' );
+	check( SLMS_Access::unenroll_user( 1, array( 3 ) ), 'Native unenrollment should work.' );
+	same( false, SLMS_Access::can_access( 3, 1 ), 'Removed enrollment should revoke access.' );
 
-	Rest_API::register_routes();
+	SLMS_REST_API::register_routes();
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/courses'] ), 'Curriculum course endpoint should register.' );
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/lessons'] ), 'Curriculum lesson endpoint should register.' );
-	$course_response = Rest_API::courses( new WP_REST_Request( array( 'per_page' => 100 ) ) );
+	$course_response = SLMS_REST_API::courses( new WP_REST_Request( array( 'per_page' => 100 ) ) );
 	same( 3, count( $course_response->data['courses'] ), 'Course endpoint should list native courses.' );
-	$lesson_response = Rest_API::lessons( new WP_REST_Request( array( 'per_page' => 100, 'search' => 'Safety' ) ) );
+	$lesson_response = SLMS_REST_API::lessons( new WP_REST_Request( array( 'per_page' => 100, 'search' => 'Safety' ) ) );
 	same( 202, $lesson_response->data['lessons'][0]['id'], 'Lesson endpoint should search canonical lessons.' );
-	$curriculum = Rest_API::update_course_lessons( new WP_REST_Request( array( 'id' => 2, 'lesson_ids' => array( 203, 202 ) ) ) );
+	$curriculum = SLMS_REST_API::update_course_lessons( new WP_REST_Request( array( 'id' => 2, 'lesson_ids' => array( 203, 202 ) ) ) );
 	check( ! $curriculum instanceof WP_Error, 'Authorized curriculum updates should succeed.' );
 	same( array( 203, 202 ), $curriculum->data['lesson_ids'], 'REST should persist the submitted order.' );
 	$GLOBALS['slms_admin'] = false;
-	$denied = Rest_API::update_course_lessons( new WP_REST_Request( array( 'id' => 2, 'lesson_ids' => array() ) ) );
+	$denied = SLMS_REST_API::update_course_lessons( new WP_REST_Request( array( 'id' => 2, 'lesson_ids' => array() ) ) );
 	check( $denied instanceof WP_Error, 'Unauthorized curriculum updates should fail.' );
 	$GLOBALS['slms_admin'] = true;
-	$completion = Rest_API::complete( new WP_REST_Request( array( 'lesson_id' => 202, 'course_id' => 2 ) ) );
+	$completion = SLMS_REST_API::complete( new WP_REST_Request( array( 'lesson_id' => 202, 'course_id' => 2 ) ) );
 	check( ! $completion instanceof WP_Error, 'Context-aware completion should succeed.' );
 	same( 2, $completion->data['course_id'], 'REST should return the active course context.' );
 	check( str_contains( $completion->data['next_step_url'], 'simple_lms_course=2' ), 'REST next step should preserve completed-course verification context.' );
-	$invalid_context = Rest_API::complete( new WP_REST_Request( array( 'lesson_id' => 202, 'course_id' => 999 ) ) );
+	$invalid_context = SLMS_REST_API::complete( new WP_REST_Request( array( 'lesson_id' => 202, 'course_id' => 999 ) ) );
 	check( $invalid_context instanceof WP_Error, 'REST should reject an invalid explicit course context.' );
 
 	// Settings refactor: new defaults hydrate without breaking the flat schema.
-	$refactor_defaults = Settings::defaults();
+	$refactor_defaults = SLMS_Settings::defaults();
 	same( 'gravity_forms', $refactor_defaults['verification_provider'], 'Verification provider should default to Gravity Forms.' );
 	same( 'gravity_pdf', $refactor_defaults['certificate_provider'], 'Certificate provider should default to Gravity PDF.' );
 	same( false, $refactor_defaults['enable_native_quizzes'], 'Native quizzes should stay dark by default.' );
@@ -573,39 +571,39 @@ namespace {
 	same( false, $refactor_defaults['enable_legacy_cpt_override'], 'Legacy CPT override should default to locked.' );
 
 	// Partial-merge saves: one tab must never overwrite another.
-	Settings::update( array( 'presto_event' => 'customEnded', 'pdf_template_slug' => 'aalp-certificate' ) );
-	Settings::update( array( 'account_page_id' => 999 ) );
-	same( 'customEnded', Settings::get( 'presto_event' ), 'Saving General fields must preserve Advanced values.' );
-	same( 'aalp-certificate', Settings::get( 'pdf_template_slug' ), 'Saving General fields must preserve Integration values.' );
-	same( 999, Settings::get( 'account_page_id' ), 'Partial save should persist the submitted field.' );
+	SLMS_Settings::update( array( 'presto_event' => 'customEnded', 'pdf_template_slug' => 'aalp-certificate' ) );
+	SLMS_Settings::update( array( 'account_page_id' => 999 ) );
+	same( 'customEnded', SLMS_Settings::get( 'presto_event' ), 'Saving General fields must preserve Advanced values.' );
+	same( 'aalp-certificate', SLMS_Settings::get( 'pdf_template_slug' ), 'Saving General fields must preserve Integration values.' );
+	same( 999, SLMS_Settings::get( 'account_page_id' ), 'Partial save should persist the submitted field.' );
 
 	// CPT lock enforcement.
-	Settings::update( array( 'course_post_type' => 'course', 'lesson_post_type' => 'course' ) );
-	same( 'slms_course', Settings::get( 'course_post_type' ), 'CPT slugs must stay locked without the override.' );
-	same( 'slms_lesson', Settings::get( 'lesson_post_type' ), 'Lesson CPT must stay locked without the override.' );
-	Settings::update( array( 'enable_legacy_cpt_override' => true, 'course_post_type' => 'course', 'lesson_post_type' => 'legacy_lesson' ) );
-	same( 'course', Settings::get( 'course_post_type' ), 'Unlocked override should accept a legacy course CPT.' );
-	same( 'legacy_lesson', Settings::get( 'lesson_post_type' ), 'Unlocked override should accept a legacy lesson CPT.' );
-	Settings::update( array( 'enable_legacy_cpt_override' => false ) );
-	same( 'slms_course', Settings::get( 'course_post_type' ), 'Relocking must restore the native course CPT.' );
-	same( 'slms_lesson', Settings::get( 'lesson_post_type' ), 'Relocking must restore the native lesson CPT.' );
+	SLMS_Settings::update( array( 'course_post_type' => 'course', 'lesson_post_type' => 'course' ) );
+	same( 'slms_course', SLMS_Settings::get( 'course_post_type' ), 'CPT slugs must stay locked without the override.' );
+	same( 'slms_lesson', SLMS_Settings::get( 'lesson_post_type' ), 'Lesson CPT must stay locked without the override.' );
+	SLMS_Settings::update( array( 'enable_legacy_cpt_override' => true, 'course_post_type' => 'course', 'lesson_post_type' => 'legacy_lesson' ) );
+	same( 'course', SLMS_Settings::get( 'course_post_type' ), 'Unlocked override should accept a legacy course CPT.' );
+	same( 'legacy_lesson', SLMS_Settings::get( 'lesson_post_type' ), 'Unlocked override should accept a legacy lesson CPT.' );
+	SLMS_Settings::update( array( 'enable_legacy_cpt_override' => false ) );
+	same( 'slms_course', SLMS_Settings::get( 'course_post_type' ), 'Relocking must restore the native course CPT.' );
+	same( 'slms_lesson', SLMS_Settings::get( 'lesson_post_type' ), 'Relocking must restore the native lesson CPT.' );
 
 	// Provider switches stay dark until their feature flags are enabled.
-	Settings::update( array( 'verification_provider' => 'native_quiz' ) );
-	same( 'gravity_forms', Settings::get( 'verification_provider' ), 'Native quiz provider requires its feature flag.' );
-	Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz' ) );
-	same( 'native_quiz', Settings::get( 'verification_provider' ), 'Enabled flag should allow the native quiz provider.' );
-	same( '', Providers::verification_url( 1 ), 'Native verification URL stays empty until the module registers it.' );
-	Settings::update( array( 'enable_native_quizzes' => false ) );
-	same( 'gravity_forms', Settings::get( 'verification_provider' ), 'Disabling the flag must revert the provider.' );
-	check( str_contains( Providers::verification_url( 1 ), 'simple_lms_course=1' ), 'Legacy provider routing must preserve verification URLs.' );
-	Settings::update( array( 'certificate_provider' => 'native_certificate' ) );
-	same( 'gravity_pdf', Settings::get( 'certificate_provider' ), 'Native certificate provider requires its feature flag.' );
-	Settings::update( array( 'presto_video_placement' => 'sideways' ) );
-	same( 'above', Settings::get( 'presto_video_placement' ), 'Invalid placements should fall back to above.' );
+	SLMS_Settings::update( array( 'verification_provider' => 'native_quiz' ) );
+	same( 'gravity_forms', SLMS_Settings::get( 'verification_provider' ), 'Native quiz provider requires its feature flag.' );
+	SLMS_Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz' ) );
+	same( 'native_quiz', SLMS_Settings::get( 'verification_provider' ), 'Enabled flag should allow the native quiz provider.' );
+	same( '', SLMS_Providers::verification_url( 1 ), 'Native verification URL stays empty until the module registers it.' );
+	SLMS_Settings::update( array( 'enable_native_quizzes' => false ) );
+	same( 'gravity_forms', SLMS_Settings::get( 'verification_provider' ), 'Disabling the flag must revert the provider.' );
+	check( str_contains( SLMS_Providers::verification_url( 1 ), 'simple_lms_course=1' ), 'Legacy provider routing must preserve verification URLs.' );
+	SLMS_Settings::update( array( 'certificate_provider' => 'native_certificate' ) );
+	same( 'gravity_pdf', SLMS_Settings::get( 'certificate_provider' ), 'Native certificate provider requires its feature flag.' );
+	SLMS_Settings::update( array( 'presto_video_placement' => 'sideways' ) );
+	same( 'above', SLMS_Settings::get( 'presto_video_placement' ), 'Invalid placements should fall back to above.' );
 
 	// GET /settings keeps settings/system and adds status + meta.
-	$settings_response = Rest_API::get_settings();
+	$settings_response = SLMS_REST_API::get_settings();
 	check( isset( $settings_response->data['settings'], $settings_response->data['system'], $settings_response->data['status'], $settings_response->data['meta'] ), 'Settings response should expose settings, system, status, and meta.' );
 	same( $settings_response->data['system'], $settings_response->data['status'], 'The status alias should mirror system.' );
 	$settings_meta = $settings_response->data['meta'];
@@ -613,65 +611,65 @@ namespace {
 	same( true, $settings_meta['gravity_pdf_mismatch'], 'A missing saved template post should flag a mismatch.' );
 	check( in_array( 'template_post_missing', $settings_meta['gravity_pdf_mismatch_reasons'], true ), 'Mismatch reasons should name the missing template post.' );
 	slms_post( 334, 'pdf_template', 'Certificate' );
-	Settings::update( array( 'pdf_template_id' => 334 ) );
-	$settings_meta = Rest_API::get_settings()->data['meta'];
+	SLMS_Settings::update( array( 'pdf_template_id' => 334 ) );
+	$settings_meta = SLMS_REST_API::get_settings()->data['meta'];
 	same( false, $settings_meta['gravity_pdf_mismatch'], 'A resolvable template post should clear the mismatch.' );
 	check( in_array( 334, array_column( $settings_meta['pdf_template_posts'], 'id' ), true ), 'meta should list candidate template posts.' );
 
 	// REST partial save: General-only payload must preserve other tabs.
-	$partial_rest = Rest_API::update_settings( new WP_REST_Request( array( 'account_page_id' => 322 ) ) );
+	$partial_rest = SLMS_REST_API::update_settings( new WP_REST_Request( array( 'account_page_id' => 322 ) ) );
 	same( 'customEnded', $partial_rest->data['settings']['presto_event'], 'REST partial save must preserve Advanced values.' );
 	same( 'aalp-certificate', $partial_rest->data['settings']['pdf_template_slug'], 'REST partial save must preserve Integration values.' );
 	check( isset( $partial_rest->data['status'], $partial_rest->data['meta'] ), 'REST save response should include status and meta.' );
 
 	// Presto Player Media Hub endpoint.
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/videos'] ), 'Video endpoint should register.' );
-	$inactive_videos = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1 ) ) );
+	$inactive_videos = SLMS_REST_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1 ) ) );
 	same( false, $inactive_videos->data['presto_active'], 'Inactive Presto Player should report presto_active false.' );
 	same( array(), $inactive_videos->data['videos'], 'Inactive Presto Player should return an empty list.' );
 	register_post_type( 'pp_video_block', array() );
 	slms_post( 920, 'pp_video_block', 'Sterilization and Sanitation' );
 	slms_post( 921, 'pp_video_block', 'Malpractice Versus Gross Negligence' );
 	slms_post( 922, 'pp_video_block', 'Melasma and Laser Hair Removal' );
-	$video_search = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1, 'search' => 'Laser' ) ) );
+	$video_search = SLMS_REST_API::videos( new WP_REST_Request( array( 'per_page' => 20, 'page' => 1, 'search' => 'Laser' ) ) );
 	same( true, $video_search->data['presto_active'], 'Registered Media Hub should report presto_active true.' );
 	same( 1, count( $video_search->data['videos'] ), 'Video search should match Media Hub titles.' );
 	same( 922, $video_search->data['videos'][0]['id'], 'Video search should return the matching Media Hub post.' );
-	$video_page_1 = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 1 ) ) );
+	$video_page_1 = SLMS_REST_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 1 ) ) );
 	same( 3, $video_page_1->data['total'], 'Video endpoint should report the full match count.' );
 	same( 2, count( $video_page_1->data['videos'] ), 'Video endpoint should honor per_page.' );
-	$video_page_2 = Rest_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 2 ) ) );
+	$video_page_2 = SLMS_REST_API::videos( new WP_REST_Request( array( 'per_page' => 2, 'page' => 2 ) ) );
 	same( 1, count( $video_page_2->data['videos'] ), 'Video pagination should return the remainder.' );
 
 	// Lesson video auto-injection and double-render guard.
 	same( 'absint', $GLOBALS['slms_meta_fields']['slms_lesson']['_lms_presto_video_id']['sanitize_callback'], 'Video meta should sanitize with absint.' );
-	$rendered_above = Post_Types::render_lesson_video( 'Lesson body.', 201 );
+	$rendered_above = SLMS_Post_Types::render_lesson_video( 'Lesson body.', 201 );
 	check( str_starts_with( $rendered_above, '<div class="simple-lms-lesson-video">' ), 'Above placement should prepend the player.' );
 	check( str_contains( $rendered_above, '[presto_player id="920"]' ), 'Injector should render the configured video shortcode.' );
-	Settings::update( array( 'presto_video_placement' => 'below' ) );
-	$rendered_below = Post_Types::render_lesson_video( 'Lesson body.', 201 );
+	SLMS_Settings::update( array( 'presto_video_placement' => 'below' ) );
+	$rendered_below = SLMS_Post_Types::render_lesson_video( 'Lesson body.', 201 );
 	check( str_starts_with( $rendered_below, 'Lesson body.' ), 'Below placement should append the player.' );
 	check( str_ends_with( $rendered_below, '</div>' ), 'Below placement should end with the player wrapper.' );
-	Settings::update( array( 'presto_video_placement' => 'manual' ) );
-	same( 'Lesson body.', Post_Types::render_lesson_video( 'Lesson body.', 201 ), 'Manual placement must skip auto-injection.' );
-	Settings::update( array( 'presto_video_placement' => 'above' ) );
-	check( Post_Types::has_inline_presto_embed( 202 ), 'Inline content embeds should be detected.' );
-	same( 'Lesson body.', Post_Types::render_lesson_video( 'Lesson body.', 202 ), 'Existing inline embeds must not double-render.' );
-	check( ! Post_Types::has_inline_presto_embed( 201 ), 'Legacy lesson_video meta alone must not block injection.' );
-	same( 'Course body.', Post_Types::render_lesson_video( 'Course body.', 1 ), 'Non-lesson content must stay untouched.' );
+	SLMS_Settings::update( array( 'presto_video_placement' => 'manual' ) );
+	same( 'Lesson body.', SLMS_Post_Types::render_lesson_video( 'Lesson body.', 201 ), 'Manual placement must skip auto-injection.' );
+	SLMS_Settings::update( array( 'presto_video_placement' => 'above' ) );
+	check( SLMS_Post_Types::has_inline_presto_embed( 202 ), 'Inline content embeds should be detected.' );
+	same( 'Lesson body.', SLMS_Post_Types::render_lesson_video( 'Lesson body.', 202 ), 'Existing inline embeds must not double-render.' );
+	check( ! SLMS_Post_Types::has_inline_presto_embed( 201 ), 'Legacy lesson_video meta alone must not block injection.' );
+	same( 'Course body.', SLMS_Post_Types::render_lesson_video( 'Course body.', 1 ), 'Non-lesson content must stay untouched.' );
 
 	// The settings screen must print its module config as a classic inline script.
 	ob_start();
-	\SimpleLMS\Admin::render_page();
+	SLMS_Admin::render_page();
 	$admin_page_html = (string) ob_get_clean();
 	check( str_contains( $admin_page_html, 'window.simpleLMSAdmin' ), 'Settings page should print the module configuration inline.' );
 	check( str_contains( $admin_page_html, 'simple-lms-admin-root' ), 'Settings page should render the React mount point.' );
 	check( str_contains( $admin_page_html, 'cssUrl' ), 'Printed configuration should include the scoped stylesheet URL.' );
 
 	// ---- Phase 5: provider seam, unified completion contract ----
-	Quizzes::init();
-	Certificates::init();
-	Shortcodes::init();
+	SLMS_Quizzes::init();
+	SLMS_Certificates::init();
+	SLMS_Shortcodes::init();
 
 	check( isset( $GLOBALS['slms_post_types']['slms_quiz'], $GLOBALS['slms_post_types']['slms_certificate'] ), 'Quiz and certificate template CPTs should register.' );
 	same( true, $GLOBALS['slms_post_types']['slms_quiz']['show_in_rest'], 'Quizzes should support the REST API.' );
@@ -679,16 +677,16 @@ namespace {
 	same( false, $GLOBALS['slms_meta_fields']['slms_quiz']['_slms_quiz_questions']['show_in_rest'], 'Quiz answer keys must never expose through core REST meta.' );
 	check( isset( $GLOBALS['slms_meta_fields']['slms_course']['_slms_quiz_id'], $GLOBALS['slms_meta_fields']['slms_course']['_slms_certificate_id'] ), 'Course binding meta should register.' );
 
-	Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz', 'enable_native_certificates' => true, 'certificate_provider' => 'native_certificate' ) );
-	same( 'native_quiz', Verification::provider(), 'Verification facade should route to the native quiz provider.' );
-	same( 'native_certificate', Certificates::provider(), 'Certificate facade should route to the native engine.' );
+	SLMS_Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz', 'enable_native_certificates' => true, 'certificate_provider' => 'native_certificate' ) );
+	same( 'native_quiz', SLMS_Verification::provider(), 'Verification facade should route to the native quiz provider.' );
+	same( 'native_certificate', SLMS_Certificates::provider(), 'Certificate facade should route to the native engine.' );
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/quizzes'] ), 'Quiz list endpoint should register.' );
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/quizzes/(?P<id>\d+)/submit'] ), 'Quiz submit endpoint should register.' );
 	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/certificates/(?P<code>[a-f0-9\-]+)/download'] ), 'Certificate download endpoint should register.' );
 
 	// ---- Phase 6: quiz builder CRUD and answer-key stripping ----
 	$GLOBALS['slms_users'][1] = array( 'first_name' => 'Test', 'last_name' => 'Learner', 'user_email' => 'learner@example.test' );
-	$created = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Safety Verification' ) ) );
+	$created = SLMS_REST_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Safety Verification' ) ) );
 	check( ! $created instanceof WP_Error, 'Admin quiz creation should succeed.' );
 	$quiz_id = absint( $created->data['id'] );
 	same( 'slms_quiz', get_post_type( $quiz_id ), 'Created quiz should use the native CPT.' );
@@ -699,17 +697,17 @@ namespace {
 		array( 'id' => 'q3', 'type' => 'true_false', 'prompt' => 'Lasers emit light', 'correct' => array( 'true' ) ),
 		array( 'id' => 'q4', 'type' => 'attestation', 'prompt' => 'I attest completion', 'correct' => array( 'agree' ) ),
 	);
-	$saved = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'questions' => $questions, 'course_id' => 1, 'pass_percentage' => 80, 'max_attempts' => 2, 'require_lessons_complete' => true ) ) );
+	$saved = SLMS_REST_API::update_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'questions' => $questions, 'course_id' => 1, 'pass_percentage' => 80, 'max_attempts' => 2, 'require_lessons_complete' => true ) ) );
 	check( ! $saved instanceof WP_Error, 'Admin quiz save should succeed.' );
 	same( 1, $saved->data['course_id'], 'Quiz should bind to the submitted course.' );
-	same( $quiz_id, Quizzes::quiz_for_course( 1 ), 'Course-to-quiz binding should resolve.' );
-	same( 1, Quizzes::course_for_quiz( $quiz_id ), 'Quiz-to-course reverse lookup should be synchronized.' );
+	same( $quiz_id, SLMS_Quizzes::quiz_for_course( 1 ), 'Course-to-quiz binding should resolve.' );
+	same( 1, SLMS_Quizzes::course_for_quiz( $quiz_id ), 'Quiz-to-course reverse lookup should be synchronized.' );
 
-	$edit_payload = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'context' => 'edit' ) ) );
+	$edit_payload = SLMS_REST_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'context' => 'edit' ) ) );
 	check( ! $edit_payload instanceof WP_Error, 'Editor context should load for admins.' );
 	same( array( 'a' ), $edit_payload->data['questions'][0]['correct'], 'Editor context should include answer keys.' );
 
-	$learner_payload = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
+	$learner_payload = SLMS_REST_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
 	check( ! $learner_payload instanceof WP_Error, 'Enrolled learners should load the quiz.' );
 	foreach ( $learner_payload->data['questions'] as $public_question ) {
 		check( ! isset( $public_question['correct'] ), 'Learner payload must strip every correct-answer key.' );
@@ -718,40 +716,40 @@ namespace {
 	same( 2, $learner_payload->data['attempts_remaining'], 'Fresh quizzes should report the full attempt budget.' );
 
 	$GLOBALS['slms_current_user'] = 99;
-	$denied_quiz = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
+	$denied_quiz = SLMS_REST_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
 	check( $denied_quiz instanceof WP_Error && 403 === $denied_quiz->data['status'], 'Unenrolled learners must not read the quiz.' );
 	$GLOBALS['slms_current_user'] = 1;
 
 	// ---- Phase 6: server-side grading and attempt audit ----
-	$stored_questions = Quizzes::questions( $quiz_id );
-	$perfect = Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) );
-	$grade = Quizzes::grade( $stored_questions, $perfect, 80 );
+	$stored_questions = SLMS_Quizzes::questions( $quiz_id );
+	$perfect = SLMS_Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) );
+	$grade = SLMS_Quizzes::grade( $stored_questions, $perfect, 80 );
 	same( 100, $grade['score'], 'Perfect answers should score 100.' );
 	same( true, $grade['passed'], 'Perfect answers should pass.' );
-	$unsigned = Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => false ) );
-	$unsigned_grade = Quizzes::grade( $stored_questions, $unsigned, 75 );
+	$unsigned = SLMS_Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => false ) );
+	$unsigned_grade = SLMS_Quizzes::grade( $stored_questions, $unsigned, 75 );
 	same( 75, $unsigned_grade['score'], 'An unsigned attestation should lose its question point.' );
 	same( false, $unsigned_grade['passed'], 'An unsigned attestation must block a pass even above the threshold.' );
 
-	$failed = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'b', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	$failed = SLMS_REST_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'b', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
 	check( ! $failed instanceof WP_Error, 'A failing attempt should still be accepted and logged.' );
 	same( 75, $failed->data['score'], 'Server grading should score the failing attempt.' );
 	same( false, $failed->data['passed'], 'Below-threshold attempts must not pass.' );
 	same( '', $failed->data['certificate_url'], 'Failing attempts must not issue certificates.' );
 	same( 1, $failed->data['attempts_remaining'], 'Attempt budget should decrement.' );
-	check( ! Progress::is_verified( 1, 1 ), 'Failing attempts must not verify the course.' );
-	check( null === Certificates::record( 1, 1 ), 'Failing attempts must not issue a certificate record.' );
-	$first_attempt = Quizzes::attempts( 1, $quiz_id )[0];
+	check( ! SLMS_Progress::is_verified( 1, 1 ), 'Failing attempts must not verify the course.' );
+	check( null === SLMS_Certificates::record( 1, 1 ), 'Failing attempts must not issue a certificate record.' );
+	$first_attempt = SLMS_Quizzes::attempts( 1, $quiz_id )[0];
 	same( array( 'b' ), $first_attempt['answers_snapshot']['q1'], 'Attempt snapshots should capture the submitted answers.' );
 
 	$GLOBALS['slms_actions_run'] = array();
-	$passed = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	$passed = SLMS_REST_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
 	check( ! $passed instanceof WP_Error, 'A passing attempt should succeed.' );
 	same( true, $passed->data['passed'], 'Perfect submissions should pass.' );
 	same( 0, $passed->data['attempts_remaining'], 'The attempt budget should exhaust.' );
 	check( str_contains( $passed->data['certificate_url'], '/certificates/' ), 'Passing attempts should return the native certificate URL.' );
-	check( Progress::is_verified( 1, 1 ), 'Passing attempts should verify the course.' );
-	$verified_record = Progress::verified_courses( 1 )[1];
+	check( SLMS_Progress::is_verified( 1, 1 ), 'Passing attempts should verify the course.' );
+	$verified_record = SLMS_Progress::verified_courses( 1 )[1];
 	same( 'native_quiz', $verified_record['provider'], 'Verification records should carry the provider.' );
 	same( $passed->data['attempt_id'], $verified_record['reference_id'], 'Verification records should reference the attempt.' );
 	$verified_hooks = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_course_verified' === $run[0] ) );
@@ -760,105 +758,107 @@ namespace {
 	same( 1, $verified_hooks[0][1][3]['user_id'], 'The verification context should carry the user ID.' );
 	check( '' !== $verified_hooks[0][1][3]['verified_at'], 'The verification context should carry a timestamp.' );
 
-	$limited = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	$limited = SLMS_REST_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
 	check( $limited instanceof WP_Error && 'simple_lms_quiz_attempt_limit' === $limited->code, 'Exhausted attempt budgets must be enforced server-side.' );
-	same( $first_attempt, Quizzes::attempts( 1, $quiz_id )[0], 'Attempt records must stay immutable across later submissions.' );
-	same( 2, count( Quizzes::attempts( 1, $quiz_id ) ), 'Every submission should append one audit record.' );
+	same( $first_attempt, SLMS_Quizzes::attempts( 1, $quiz_id )[0], 'Attempt records must stay immutable across later submissions.' );
+	same( 2, count( SLMS_Quizzes::attempts( 1, $quiz_id ) ), 'Every submission should append one audit record.' );
 
 	// ---- Phase 6: lesson-completion prerequisite ----
 	slms_post( 4, 'slms_course', 'Prerequisite Course' );
 	slms_post( 204, 'slms_lesson', 'Locked Lesson' );
-	Relationships::set_course_lesson_ids( 4, array( 204 ) );
-	Access::enroll_user( 1, array( 4 ) );
-	$prereq = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Prereq Quiz', 'course_id' => 4, 'questions' => array( $questions[0] ), 'pass_percentage' => 80, 'max_attempts' => 0 ) ) );
+	SLMS_Relationships::set_course_lesson_ids( 4, array( 204 ) );
+	SLMS_Access::enroll_user( 1, array( 4 ) );
+	$prereq = SLMS_REST_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Prereq Quiz', 'course_id' => 4, 'questions' => array( $questions[0] ), 'pass_percentage' => 80, 'max_attempts' => 0 ) ) );
 	$prereq_id = absint( $prereq->data['id'] );
-	$locked_submit = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $prereq_id, 'answers' => array( 'q1' => 'a' ) ) ) );
+	$locked_submit = SLMS_REST_API::submit_quiz( new WP_REST_Request( array( 'id' => $prereq_id, 'answers' => array( 'q1' => 'a' ) ) ) );
 	check( $locked_submit instanceof WP_Error && 'simple_lms_quiz_locked' === $locked_submit->code, 'Incomplete lessons must block quiz submission.' );
-	same( true, Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Learner payload should report the locked state.' );
-	Progress::mark_lesson_complete( 204, 4, 1 );
-	same( false, Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Completing the last lesson should unlock the quiz.' );
+	same( true, SLMS_Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Learner payload should report the locked state.' );
+	SLMS_Progress::mark_lesson_complete( 204, 4, 1 );
+	same( false, SLMS_Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Completing the last lesson should unlock the quiz.' );
 
 	// ---- Phase 7: idempotent issuance and frozen snapshots ----
-	$record = Certificates::record( 1, 1 );
+	$record = SLMS_Certificates::record( 1, 1 );
 	check( null !== $record, 'The passing attempt should have issued a certificate through the unified hook.' );
 	$code = (string) $record['certificate_code'];
 	check( 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $code ), 'Certificate codes should be UUIDs.' );
 	same( 'Test Learner', $record['student_name'], 'Issuance should freeze the learner name.' );
-	same( $code, Certificates::issue( 1, 1 )['certificate_code'], 'Re-issuance must be idempotent.' );
+	same( $code, SLMS_Certificates::issue( 1, 1 )['certificate_code'], 'Re-issuance must be idempotent.' );
 	$GLOBALS['slms_posts'][1]->post_title = 'Renamed Course';
-	same( '10 Hour Course', Certificates::issue( 1, 1 )['course_title'], 'Frozen snapshots must survive course edits.' );
+	same( '10 Hour Course', SLMS_Certificates::issue( 1, 1 )['course_title'], 'Frozen snapshots must survive course edits.' );
 	check( isset( get_option( 'simple_lms_certificate_codes', array() )[ $code ] ), 'The public code index should map the code to its owner.' );
-	check( null !== Certificates::find_by_code( $code ), 'Valid codes should resolve.' );
-	check( null === Certificates::find_by_code( 'not-a-code' ), 'Malformed codes must not resolve.' );
+	check( null !== SLMS_Certificates::find_by_code( $code ), 'Valid codes should resolve.' );
+	check( null === SLMS_Certificates::find_by_code( 'not-a-code' ), 'Malformed codes must not resolve.' );
 
-	same( true, Certificates::can_download( $code, 1 ), 'Owners should download their certificates.' );
+	same( true, SLMS_Certificates::can_download( $code, 1 ), 'Owners should download their certificates.' );
 	$GLOBALS['slms_admin'] = false;
-	same( false, Certificates::can_download( $code, 99 ), 'Other learners must not download the certificate.' );
+	same( false, SLMS_Certificates::can_download( $code, 99 ), 'Other learners must not download the certificate.' );
 	$GLOBALS['slms_current_user'] = 99;
-	$forbidden = Rest_API::download_certificate( new WP_REST_Request( array( 'code' => $code ) ) );
+	$forbidden = SLMS_REST_API::download_certificate( new WP_REST_Request( array( 'code' => $code ) ) );
 	check( $forbidden instanceof WP_Error && 403 === $forbidden->data['status'], 'Unauthorized downloads should return 403.' );
 	$GLOBALS['slms_current_user'] = 1;
 	$GLOBALS['slms_admin'] = true;
-	same( true, Certificates::can_download( $code, 99 ), 'Administrators may download any certificate.' );
-	$missing = Rest_API::download_certificate( new WP_REST_Request( array( 'code' => '00000000-0000-4000-8000-000000000000' ) ) );
+	same( true, SLMS_Certificates::can_download( $code, 99 ), 'Administrators may download any certificate.' );
+	$missing = SLMS_REST_API::download_certificate( new WP_REST_Request( array( 'code' => '00000000-0000-4000-8000-000000000000' ) ) );
 	check( $missing instanceof WP_Error && 404 === $missing->data['status'], 'Unknown codes should return 404.' );
 
 	// ---- Phase 5/7: dual-read certificate ledger ----
-	Settings::update( array( 'certificate_provider' => 'gravity_pdf' ) );
-	Progress::mark_course_verified( 2, 555, 1, 'cfg-legacy' );
-	$legacy_record = Progress::verified_courses( 1 )[2];
+	SLMS_Settings::update( array( 'certificate_provider' => 'gravity_pdf' ) );
+	SLMS_Progress::mark_course_verified( 2, 555, 1, 'cfg-legacy' );
+	$legacy_record = SLMS_Progress::verified_courses( 1 )[2];
 	same( 'gravity_forms', $legacy_record['provider'], 'Legacy submissions should record the gravity_forms provider.' );
 	same( '555', $legacy_record['reference_id'], 'Legacy submissions should reference the entry ID.' );
-	check( null === Certificates::record( 2, 1 ), 'The legacy engine must not issue native records.' );
-	$legacy_url = Providers::certificate_url( 2, 1 );
+	check( null === SLMS_Certificates::record( 2, 1 ), 'The legacy engine must not issue native records.' );
+	$legacy_url = SLMS_Providers::certificate_url( 2, 1 );
 	check( str_contains( $legacy_url, 'gpdf=1' ) && str_contains( $legacy_url, 'lid=555' ), 'Historical Gravity PDF certificates should stay resolvable.' );
-	check( str_contains( Providers::certificate_url( 1, 1 ), '/certificates/' ), 'Native certificates must stay resolvable under the legacy engine.' );
-	$ledger = Shortcodes::certificates();
+	check( str_contains( SLMS_Providers::certificate_url( 1, 1 ), '/certificates/' ), 'Native certificates must stay resolvable under the legacy engine.' );
+	$ledger = SLMS_Shortcodes::certificates();
 	check( str_contains( $ledger, '10 Hour Course' ), 'The ledger should show the frozen native certificate title.' );
 	check( str_contains( $ledger, '8 Hour Course' ), 'The ledger should aggregate historical Gravity PDF certificates.' );
 
 	// ---- Phase 7: rendering, verification shortcode, auto-placement ----
-	$html = Certificates::render_html( $record );
+	$html = SLMS_Certificates::render_html( $record );
 	check( str_contains( $html, 'Test Learner' ) && str_contains( $html, '10 Hour Course' ), 'Merge tags should resolve from the frozen snapshot.' );
 	check( ! str_contains( $html, '{student_name}' ), 'No unresolved merge tags may remain.' );
 	check( ! str_contains( $html, 'display: flex' ) && ! str_contains( $html, 'display: grid' ), 'Certificate layout must stay CSS 2.1 for deterministic PDF output.' );
-	$pdf = Certificates::render_pdf( $record );
+	$pdf = SLMS_Certificates::render_pdf( $record );
 	check( null !== $pdf && str_starts_with( $pdf, '%PDF' ), 'The scoped Dompdf engine should produce a PDF.' );
 	check( ! class_exists( 'Dompdf\\Dompdf' ), 'The scoped engine must not declare the global Dompdf namespace.' );
-	Settings::update( array( 'certificate_pdf_enabled' => false ) );
-	check( null === Certificates::render_pdf( $record ), 'Disabling PDF generation should fall back to HTML.' );
-	Settings::update( array( 'certificate_pdf_enabled' => true ) );
+	check( is_dir( wp_upload_dir()['basedir'] . '/simple-lms/dompdf-cache' ), 'Dompdf caches should be redirected to the uploads directory.' );
+	check( ! file_exists( SLMS_PLUGIN_DIR . 'dompdf_font_family_cache.php' ), 'Dompdf must not write font caches into the plugin root.' );
+	SLMS_Settings::update( array( 'certificate_pdf_enabled' => false ) );
+	check( null === SLMS_Certificates::render_pdf( $record ), 'Disabling PDF generation should fall back to HTML.' );
+	SLMS_Settings::update( array( 'certificate_pdf_enabled' => true ) );
 
 	$_GET['certificate_code'] = $code;
-	$verify_output = Shortcodes::verify_certificate();
+	$verify_output = SLMS_Shortcodes::verify_certificate();
 	check( str_contains( $verify_output, 'Test Learner' ) && str_contains( $verify_output, '10 Hour Course' ), 'Public verification should show name and course.' );
 	check( ! str_contains( $verify_output, 'learner@example.test' ), 'Public verification must never expose private user data.' );
 	$_GET['certificate_code'] = 'invalid';
-	check( str_contains( Shortcodes::verify_certificate(), 'No certificate matches' ), 'Invalid codes should report a friendly failure.' );
+	check( str_contains( SLMS_Shortcodes::verify_certificate(), 'No certificate matches' ), 'Invalid codes should report a friendly failure.' );
 	unset( $_GET['certificate_code'] );
 
 	$GLOBALS['slms_singular']   = 'slms_course';
 	$GLOBALS['slms_queried_id'] = 1;
-	$auto = Quizzes::filter_course_content( 'Course body.' );
+	$auto = SLMS_Quizzes::filter_course_content( 'Course body.' );
 	check( str_contains( $auto, 'data-simple-lms-quiz' ), 'Completed native courses should auto-place the quiz runner.' );
-	same( $auto, Quizzes::filter_course_content( $auto ), 'Auto-placement must not double-render an existing quiz.' );
+	same( $auto, SLMS_Quizzes::filter_course_content( $auto ), 'Auto-placement must not double-render an existing quiz.' );
 	$GLOBALS['slms_singular']   = '';
 	$GLOBALS['slms_queried_id'] = 0;
-	check( str_contains( Shortcodes::quiz( array( 'id' => $quiz_id ) ), 'data-quiz-id="' . $quiz_id . '"' ), 'The quiz shortcode should render the runner container.' );
-	check( str_contains( Quizzes::verification_url( 1 ), '#simple-lms-quiz' ), 'Native verification URLs should anchor to the quiz.' );
+	check( str_contains( SLMS_Shortcodes::quiz( array( 'id' => $quiz_id ) ), 'data-quiz-id="' . $quiz_id . '"' ), 'The quiz shortcode should render the runner container.' );
+	check( str_contains( SLMS_Quizzes::verification_url( 1 ), '#simple-lms-quiz' ), 'Native verification URLs should anchor to the quiz.' );
 
 	// ---- Phase 7: template binding and settings additions ----
 	$template_id = wp_insert_post( array( 'post_type' => 'slms_certificate', 'post_status' => 'publish', 'post_title' => 'Default Template' ) );
-	Settings::update( array( 'default_certificate_template_id' => $template_id ) );
-	Settings::update( array( 'account_page_id' => 322 ) );
-	same( $template_id, Settings::get( 'default_certificate_template_id' ), 'Partial saves must preserve the default certificate template.' );
-	same( $template_id, Certificates::template_for_course( 3 ), 'Unassigned courses should fall back to the site default template.' );
+	SLMS_Settings::update( array( 'default_certificate_template_id' => $template_id ) );
+	SLMS_Settings::update( array( 'account_page_id' => 322 ) );
+	same( $template_id, SLMS_Settings::get( 'default_certificate_template_id' ), 'Partial saves must preserve the default certificate template.' );
+	same( $template_id, SLMS_Certificates::template_for_course( 3 ), 'Unassigned courses should fall back to the site default template.' );
 	$custom_template = wp_insert_post( array( 'post_type' => 'slms_certificate', 'post_status' => 'publish', 'post_title' => 'Custom Template' ) );
 	update_post_meta( 1, '_slms_certificate_id', $custom_template );
-	same( $custom_template, Certificates::template_for_course( 1 ), 'Course assignments should override the site default.' );
-	Settings::update( array( 'verification_form_id' => 0 ) );
-	same( true, Settings::is_configured(), 'Native verification mode must not require Gravity Forms identifiers.' );
-	Settings::update( array( 'verification_form_id' => 5 ) );
+	same( $custom_template, SLMS_Certificates::template_for_course( 1 ), 'Course assignments should override the site default.' );
+	SLMS_Settings::update( array( 'verification_form_id' => 0 ) );
+	same( true, SLMS_Settings::is_configured(), 'Native verification mode must not require Gravity Forms identifiers.' );
+	SLMS_Settings::update( array( 'verification_form_id' => 5 ) );
 
 	echo 'PASS: ' . $GLOBALS['slms_assertions'] . " assertions\n";
 }

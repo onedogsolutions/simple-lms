@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Renders course, account, and certificate views without jQuery.
  */
-final class Shortcodes {
+final class SLMS_Shortcodes {
 	/**
 	 * Register shortcode hooks.
 	 *
@@ -47,7 +45,7 @@ final class Shortcodes {
 
 		$courses = get_posts(
 			array(
-				'post_type'      => Post_Types::COURSE,
+				'post_type'      => SLMS_Post_Types::COURSE,
 				'post_status'    => 'publish',
 				'posts_per_page' => (int) $atts['limit'],
 				'orderby'        => array(
@@ -125,8 +123,8 @@ final class Shortcodes {
 			return '<p>' . esc_html__( 'Sign in to view your certificates.', 'simple-lms' ) . '</p>';
 		}
 
-		$verified   = Progress::verified_courses();
-		$native     = Certificates::records();
+		$verified   = SLMS_Progress::verified_courses();
+		$native     = SLMS_Certificates::records();
 		$course_ids = array_values( array_unique( array_merge( array_keys( $verified ), array_keys( $native ) ) ) );
 		if ( empty( $course_ids ) ) {
 			return '<p>' . esc_html__( 'No earned certificates yet.', 'simple-lms' ) . '</p>';
@@ -143,14 +141,14 @@ final class Shortcodes {
 				$date  = (string) ( $record['issued_at'] ?? '' );
 			} else {
 				$course = get_post( $course_id );
-				if ( ! $course || Post_Types::COURSE !== $course->post_type || 'publish' !== $course->post_status ) {
+				if ( ! $course || SLMS_Post_Types::COURSE !== $course->post_type || 'publish' !== $course->post_status ) {
 					continue;
 				}
 				$title = get_the_title( $course_id );
 				$date  = (string) ( $verified[ $course_id ]['verified_at'] ?? '' );
 			}
 
-			$url     = Providers::certificate_url( $course_id );
+			$url     = SLMS_Providers::certificate_url( $course_id );
 			$output .= '<li>';
 			$output .= '<span>' . esc_html( $title ) . '</span>';
 			if ( '' !== $date ) {
@@ -184,13 +182,13 @@ final class Shortcodes {
 		$quiz_id   = absint( $atts['id'] );
 		$course_id = absint( $atts['course_id'] );
 		if ( $quiz_id < 1 && $course_id > 0 ) {
-			$quiz_id = Quizzes::quiz_for_course( $course_id );
+			$quiz_id = SLMS_Quizzes::quiz_for_course( $course_id );
 		}
 		if ( $quiz_id < 1 ) {
 			return '';
 		}
 
-		return Quizzes::render_quiz( $quiz_id, $course_id );
+		return SLMS_Quizzes::render_quiz( $quiz_id, $course_id );
 	}
 
 	/**
@@ -212,7 +210,7 @@ final class Shortcodes {
 		$output .= '</form>';
 
 		if ( '' !== $code ) {
-			$found = Certificates::find_by_code( $code );
+			$found = SLMS_Certificates::find_by_code( $code );
 			if ( null === $found ) {
 				$output .= '<p role="status" class="simple-lms-verify-certificate__result simple-lms-verify-certificate__result--invalid">' . esc_html__( 'No certificate matches that code.', 'simple-lms' ) . '</p>';
 			} else {
@@ -252,21 +250,21 @@ final class Shortcodes {
 	 */
 	private static function course_card( \WP_Post $course ): string {
 		$user_id   = get_current_user_id();
-		$has_access = $user_id > 0 && Access::can_access( $course->ID, $user_id );
-		$progress  = Progress::course_progress( $course->ID, $user_id );
+		$has_access = $user_id > 0 && SLMS_Access::can_access( $course->ID, $user_id );
+		$progress  = SLMS_Progress::course_progress( $course->ID, $user_id );
 		$url       = (string) get_permalink( $course );
 		$label     = __( 'View course', 'simple-lms' );
 
 		if ( $progress['complete'] ) {
-			$verification_url = Providers::verification_url( $course->ID );
+			$verification_url = SLMS_Providers::verification_url( $course->ID );
 			if ( '' !== $verification_url ) {
 				$url   = $verification_url;
 				$label = __( 'Get certificate', 'simple-lms' );
 			}
 		} elseif ( $has_access ) {
-			$lesson_id = Progress::first_incomplete_lesson( $course->ID, $user_id );
+			$lesson_id = SLMS_Progress::first_incomplete_lesson( $course->ID, $user_id );
 			if ( $lesson_id > 0 ) {
-				$url   = Relationships::lesson_url( $lesson_id, $course->ID );
+				$url   = SLMS_Relationships::lesson_url( $lesson_id, $course->ID );
 				$label = __( 'Continue course', 'simple-lms' );
 			}
 		}
@@ -289,7 +287,7 @@ final class Shortcodes {
 	 * @return string
 	 */
 	private static function purchased_courses(): string {
-		$course_ids = Access::accessible_course_ids();
+		$course_ids = SLMS_Access::accessible_course_ids();
 		if ( empty( $course_ids ) ) {
 			return '<p>' . esc_html__( 'No purchased courses yet.', 'simple-lms' ) . '</p>';
 		}

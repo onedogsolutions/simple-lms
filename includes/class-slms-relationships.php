@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Stores course order and a synchronized reverse lesson lookup in post meta.
  */
-final class Relationships {
+final class SLMS_Relationships {
 	public const COURSE_LESSONS = '_slms_lesson_ids';
 	public const LESSON_COURSES = '_slms_course_ids';
 
@@ -29,7 +27,7 @@ final class Relationships {
 	 */
 	public static function get_course_lesson_ids( int $course_id, bool $include_drafts = false ): array {
 		$course_id = absint( $course_id );
-		if ( $course_id < 1 || Post_Types::COURSE !== get_post_type( $course_id ) ) {
+		if ( $course_id < 1 || SLMS_Post_Types::COURSE !== get_post_type( $course_id ) ) {
 			return array();
 		}
 
@@ -38,7 +36,7 @@ final class Relationships {
 			array_filter(
 				$ids,
 				static function ( int $id ) use ( $include_drafts ): bool {
-					if ( Post_Types::LESSON !== get_post_type( $id ) ) {
+					if ( SLMS_Post_Types::LESSON !== get_post_type( $id ) ) {
 						return false;
 					}
 					$status = get_post_status( $id );
@@ -65,7 +63,7 @@ final class Relationships {
 	 */
 	public static function set_course_lesson_ids( int $course_id, array $lesson_ids ): bool {
 		$course_id = absint( $course_id );
-		if ( $course_id < 1 || Post_Types::COURSE !== get_post_type( $course_id ) ) {
+		if ( $course_id < 1 || SLMS_Post_Types::COURSE !== get_post_type( $course_id ) ) {
 			return false;
 		}
 
@@ -74,7 +72,7 @@ final class Relationships {
 		foreach ( $lesson_ids as $lesson_id ) {
 			$lesson_id = absint( $lesson_id );
 			if ( $lesson_id > 0 && $lesson_id !== $course_id
-				&& Post_Types::LESSON === get_post_type( $lesson_id )
+				&& SLMS_Post_Types::LESSON === get_post_type( $lesson_id )
 				&& 'trash' !== get_post_status( $lesson_id ) ) {
 				$next[] = $lesson_id;
 			}
@@ -107,7 +105,7 @@ final class Relationships {
 	 */
 	public static function get_lesson_courses( int $lesson_id, bool $include_drafts = false ): array {
 		$lesson_id = absint( $lesson_id );
-		if ( $lesson_id < 1 || Post_Types::LESSON !== get_post_type( $lesson_id ) ) {
+		if ( $lesson_id < 1 || SLMS_Post_Types::LESSON !== get_post_type( $lesson_id ) ) {
 			return array();
 		}
 
@@ -116,7 +114,7 @@ final class Relationships {
 			array_filter(
 				$ids,
 				static function ( int $id ) use ( $include_drafts ): bool {
-					if ( Post_Types::COURSE !== get_post_type( $id ) ) {
+					if ( SLMS_Post_Types::COURSE !== get_post_type( $id ) ) {
 						return false;
 					}
 					$status = get_post_status( $id );

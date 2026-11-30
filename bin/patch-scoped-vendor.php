@@ -13,7 +13,7 @@ $root = dirname( __DIR__ );
 
 // php-font-lib builds directory-entry class names with string interpolation,
 // which Strauss leaves unprefixed. Rewrite the base namespace in the string.
-$font_file = $root . '/vendor-prefixed/dompdf/php-font-lib/src/FontLib/TrueType/File.php';
+$font_file = $root . '/lib/vendor/dompdf/php-font-lib/src/FontLib/TrueType/File.php';
 if ( file_exists( $font_file ) ) {
 	$content = (string) file_get_contents( $font_file );
 	$patched = str_replace(

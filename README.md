@@ -30,13 +30,24 @@ Plugin activation flushes rewrite rules after registering the native post types.
 ```sh
 npm install
 npm run build
-composer install   # installs Dompdf and builds the scoped vendor-prefixed/ bundle
+composer install   # installs Dompdf and builds the scoped lib/vendor/ bundle
 php tests/run.php
 ```
 
 The build writes the React admin bundle and vanilla frontend scripts to `build/`. Admin Tailwind CSS is injected into a shadow root, so Tailwind preflight and utilities do not affect WordPress core admin. Frontend scripts use native ES2022+ APIs and have no jQuery dependency.
 
-Dompdf is scoped under `SimpleLMS\Vendor\` with Strauss (`composer prefix`) so it never collides with Gravity PDF or other PDF plugins. The committed `vendor-prefixed/` directory ships with the plugin; `bin/patch-scoped-vendor.php` fixes two dynamic class-name patterns in php-font-lib that Strauss cannot rewrite. When the PDF engine is disabled or unavailable, certificates fall back to an HTML print preview.
+Dompdf is scoped under `SimpleLMS\Vendor\` with Strauss (`composer prefix`) so it never collides with Gravity PDF or other PDF plugins. The committed `lib/vendor/` directory ships with the plugin; `bin/patch-scoped-vendor.php` fixes two dynamic class-name patterns in php-font-lib that Strauss cannot rewrite. Dompdf font caches and temp files are written to `wp-content/uploads/simple-lms/dompdf-cache/`, never into the plugin directory; bundled fonts in `lib/vendor/dompdf/dompdf/lib/fonts/` are read-only. When the PDF engine is disabled or unavailable, certificates fall back to an HTML print preview.
+
+## Repository layout
+
+- `simple-lms.php` — plugin bootstrap: `SLMS_*` constants and the `SLMS_` class autoloader.
+- `includes/class-slms-*.php` — runtime PHP classes, all named `SLMS_*` (for example `SLMS_Access`, `SLMS_REST_API`) to avoid collisions with other plugins.
+- `assets/fonts/`, `assets/images/` — plugin-owned certificate fonts and graphics.
+- `build/` — compiled Vite output (runtime assets).
+- `lib/vendor/` — Strauss-scoped Dompdf bundle.
+- `src/`, `bin/`, `docs/`, `tests/` — dev-only source, tooling, documentation, and tests; excluded from deploy packages by `.distignore`.
+
+Public contracts are unchanged by the `SLMS` prefixing: hooks (`simple_lms_*`), shortcodes (`[simple_lms_*]`), the `simple-lms/v1` REST namespace, options (`simple_lms_settings`, `simple_lms_certificate_codes`), CPTs (`slms_*`), meta keys (`_slms_*`), and the `simple_lms_user_has_course_access()` helper.
 
 ## Configuration
 
@@ -53,21 +64,23 @@ Settings are stored in the `simple_lms_settings` option. WooCommerce product met
 
 Provider switches (General tab): `verification_provider` (`gravity_forms` | `native_quiz`) and `certificate_provider` (`gravity_pdf` | `native_certificate`). Native providers stay dark until `enable_native_quizzes` / `enable_native_certificates` are enabled. `default_certificate_template_id` sets the site-wide certificate fallback and `certificate_pdf_enabled` toggles PDF generation (HTML fallback when off).
 
-Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`; reconcile that difference before rollout. See [STATE.md](STATE.md) for verified identifiers and approval gates.
+Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`; reconcile that difference before rollout. See [docs/STATE.md](docs/STATE.md) for verified identifiers and approval gates.
 
 ## Architecture
 
-- `includes/class-post-types.php` registers native CPTs (courses, lessons, quizzes, certificate templates), taxonomy, meta, admin columns, binding meta boxes, and activation rewrite flushing.
-- `includes/class-relationships.php` stores ordered curricula and synchronized reverse lookups.
-- `includes/class-access.php` resolves native, WooCommerce, PMPro, or logged-in access.
-- `includes/class-progress.php` stores canonical completion and resolves course-context navigation.
-- `includes/class-providers.php` routes verification/certificate URLs between legacy and native engines (dual-read certificate resolution).
-- `includes/class-verification.php` is the verification facade; both providers converge on the unified `simple_lms_course_verified` contract.
-- `includes/class-quizzes.php` stores quiz configuration, grades submissions server-side, and keeps the immutable attempt audit log.
-- `includes/class-certificates.php` issues idempotent certificate records with frozen snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
-- `includes/class-gravity-forms.php` pre-populates and validates legacy verification, maps course URLs, and resolves conditional PDF configurations.
-- `includes/class-rest-api.php` exposes completion, curriculum, settings, quiz, and certificate endpoints.
-- `includes/class-shortcodes.php` renders course, account, certificate, quiz, and public verification views.
+- `includes/class-slms-post-types.php` registers native CPTs (courses, lessons, quizzes, certificate templates), taxonomy, meta, admin columns, binding meta boxes, and activation rewrite flushing.
+- `includes/class-slms-relationships.php` stores ordered curricula and synchronized reverse lookups.
+- `includes/class-slms-access.php` resolves native, WooCommerce, PMPro, or logged-in access.
+- `includes/class-slms-progress.php` stores canonical completion and resolves course-context navigation.
+- `includes/class-slms-providers.php` routes verification/certificate URLs between legacy and native engines (dual-read certificate resolution).
+- `includes/class-slms-verification.php` is the verification facade; both providers converge on the unified `simple_lms_course_verified` contract.
+- `includes/class-slms-quizzes.php` stores quiz configuration, grades submissions server-side, and keeps the immutable attempt audit log.
+- `includes/class-slms-certificates.php` issues idempotent certificate records with frozen snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
+- `includes/class-slms-gravity-forms.php` pre-populates and validates legacy verification, maps course URLs, and resolves conditional PDF configurations.
+- `includes/class-slms-rest-api.php` exposes completion, curriculum, settings, quiz, and certificate endpoints.
+- `includes/class-slms-shortcodes.php` renders course, account, certificate, quiz, and public verification views.
+- `includes/class-slms-settings.php` owns the `simple_lms_settings` option with defaults, sanitization, and partial-merge saves.
+- `includes/class-slms-admin.php` registers the SimpleLMS admin screen and enqueues the React bundle.
 - `src/admin/CurriculumBuilder.jsx` provides search, attachment, removal, and ordering controls.
 - `src/admin/QuizBuilder.jsx` provides question CRUD, type selection, correct-answer marking, reorder, and course assignment.
 

@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Registers the scoped SimpleLMS admin page.
  */
-final class Admin {
+final class SLMS_Admin {
 	/**
 	 * Register admin hooks.
 	 *
@@ -55,7 +53,7 @@ final class Admin {
 			return;
 		}
 
-		$asset = SIMPLE_LMS_DIR . 'build/admin/admin.js';
+		$asset = SLMS_PLUGIN_DIR . 'build/admin/admin.js';
 		if ( ! file_exists( $asset ) ) {
 			return;
 		}
@@ -63,7 +61,7 @@ final class Admin {
 		// The bundle shares a React chunk with the lesson picker, so it must load as an ES module.
 		wp_enqueue_script_module(
 			'simple-lms-admin',
-			SIMPLE_LMS_URL . 'build/admin/admin.js',
+			SLMS_PLUGIN_URL . 'build/admin/admin.js',
 			array(),
 			(string) filemtime( $asset )
 		);
@@ -79,14 +77,14 @@ final class Admin {
 	 * @return void
 	 */
 	public static function render_page(): void {
-		$style_asset = SIMPLE_LMS_DIR . 'build/admin/admin.css';
-		$style_ver   = file_exists( $style_asset ) ? (string) filemtime( $style_asset ) : SIMPLE_LMS_VERSION;
+		$style_asset = SLMS_PLUGIN_DIR . 'build/admin/admin.css';
+		$style_ver   = file_exists( $style_asset ) ? (string) filemtime( $style_asset ) : SLMS_VERSION;
 		$config      = array(
-			'restUrl'    => esc_url_raw( rest_url( Rest_API::NAMESPACE ) ),
-			'cssUrl'     => esc_url_raw( SIMPLE_LMS_URL . 'build/admin/admin.css?ver=' . $style_ver ),
+			'restUrl'    => esc_url_raw( rest_url( SLMS_REST_API::NAMESPACE ) ),
+			'cssUrl'     => esc_url_raw( SLMS_PLUGIN_URL . 'build/admin/admin.css?ver=' . $style_ver ),
 			'nonce'      => wp_create_nonce( 'wp_rest' ),
-			'courseType' => Post_Types::COURSE,
-			'lessonType' => Post_Types::LESSON,
+			'courseType' => SLMS_Post_Types::COURSE,
+			'lessonType' => SLMS_Post_Types::LESSON,
 		);
 		?>
 		<div class="wrap">

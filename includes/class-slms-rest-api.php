@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Exposes completion and settings endpoints under /simple-lms/v1.
  */
-final class Rest_API {
+final class SLMS_REST_API {
 	/**
 	 * REST namespace.
 	 */
@@ -205,7 +203,7 @@ final class Rest_API {
 		$course_id = absint( $request->get_param( 'course_id' ) );
 		$user_id   = get_current_user_id();
 
-		if ( ! Progress::mark_lesson_complete( $lesson_id, $course_id, $user_id ) ) {
+		if ( ! SLMS_Progress::mark_lesson_complete( $lesson_id, $course_id, $user_id ) ) {
 			return new \WP_Error(
 				'simple_lms_cannot_complete',
 				__( 'The lesson could not be completed. Confirm enrollment and course access.', 'simple-lms' ),
@@ -213,8 +211,8 @@ final class Rest_API {
 			);
 		}
 
-		$course_id = Progress::resolve_course_id( $lesson_id, $course_id );
-		$progress  = Progress::course_progress( $course_id, $user_id );
+		$course_id = SLMS_Progress::resolve_course_id( $lesson_id, $course_id );
+		$progress  = SLMS_Progress::course_progress( $course_id, $user_id );
 
 		return new \WP_REST_Response(
 			array(
@@ -222,8 +220,8 @@ final class Rest_API {
 				'lesson_id'        => $lesson_id,
 				'course_id'        => $course_id,
 				'progress'         => $progress,
-				'next_step_url'    => Progress::get_next_step_url( $course_id, $lesson_id, $user_id ),
-				'verification_url' => $progress['complete'] ? Providers::verification_url( $course_id ) : '',
+				'next_step_url'    => SLMS_Progress::get_next_step_url( $course_id, $lesson_id, $user_id ),
+				'verification_url' => $progress['complete'] ? SLMS_Providers::verification_url( $course_id ) : '',
 			),
 			200
 		);
@@ -238,7 +236,7 @@ final class Rest_API {
 	public static function courses( \WP_REST_Request $request ): \WP_REST_Response {
 		$posts = get_posts(
 			array(
-				'post_type'      => Post_Types::COURSE,
+				'post_type'      => SLMS_Post_Types::COURSE,
 				'post_status'    => array( 'publish', 'draft', 'pending', 'private' ),
 				'posts_per_page' => (int) $request->get_param( 'per_page' ),
 				's'              => (string) $request->get_param( 'search' ),
@@ -251,7 +249,7 @@ final class Rest_API {
 				'title'      => get_the_title( $post ),
 				'status'     => $post->post_status,
 				'url'        => (string) get_permalink( $post ),
-				'lesson_ids' => Relationships::get_course_lesson_ids( $post->ID, true ),
+				'lesson_ids' => SLMS_Relationships::get_course_lesson_ids( $post->ID, true ),
 			),
 			$posts
 		);
@@ -267,7 +265,7 @@ final class Rest_API {
 	public static function lessons( \WP_REST_Request $request ): \WP_REST_Response {
 		$posts = get_posts(
 			array(
-				'post_type'      => Post_Types::LESSON,
+				'post_type'      => SLMS_Post_Types::LESSON,
 				'post_status'    => array( 'publish', 'draft', 'pending', 'private' ),
 				'posts_per_page' => (int) $request->get_param( 'per_page' ),
 				's'              => (string) $request->get_param( 'search' ),
@@ -279,8 +277,8 @@ final class Rest_API {
 				'id'         => $post->ID,
 				'title'      => get_the_title( $post ),
 				'status'     => $post->post_status,
-				'video_id'    => Post_Types::presto_video_id( $post->ID ),
-				'course_ids' => Relationships::get_lesson_courses( $post->ID, true ),
+				'video_id'    => SLMS_Post_Types::presto_video_id( $post->ID ),
+				'course_ids' => SLMS_Relationships::get_lesson_courses( $post->ID, true ),
 			),
 			$posts
 		);
@@ -356,18 +354,18 @@ final class Rest_API {
 	 */
 	public static function update_course_lessons( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
 		$course_id = absint( $request->get_param( 'id' ) );
-		if ( Post_Types::COURSE !== get_post_type( $course_id ) || ! current_user_can( 'edit_post', $course_id ) ) {
+		if ( SLMS_Post_Types::COURSE !== get_post_type( $course_id ) || ! current_user_can( 'edit_post', $course_id ) ) {
 			return new \WP_Error( 'simple_lms_cannot_edit_course', __( 'You cannot edit this course.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
 		$lesson_ids = $request->get_param( 'lesson_ids' );
-		if ( ! is_array( $lesson_ids ) || ! Relationships::set_course_lesson_ids( $course_id, $lesson_ids ) ) {
+		if ( ! is_array( $lesson_ids ) || ! SLMS_Relationships::set_course_lesson_ids( $course_id, $lesson_ids ) ) {
 			return new \WP_Error( 'simple_lms_invalid_curriculum', __( 'The curriculum contains invalid lessons.', 'simple-lms' ), array( 'status' => 400 ) );
 		}
 		return new \WP_REST_Response(
 			array(
 				'success'    => true,
 				'course_id'  => $course_id,
-				'lesson_ids' => Relationships::get_course_lesson_ids( $course_id, true ),
+				'lesson_ids' => SLMS_Relationships::get_course_lesson_ids( $course_id, true ),
 			),
 			200
 		);
@@ -381,7 +379,7 @@ final class Rest_API {
 	public static function quizzes(): \WP_REST_Response {
 		$posts = get_posts(
 			array(
-				'post_type'      => Post_Types::QUIZ,
+				'post_type'      => SLMS_Post_Types::QUIZ,
 				'post_status'    => array( 'publish', 'draft', 'pending', 'private' ),
 				'posts_per_page' => 200,
 				'orderby'        => array( 'title' => 'ASC' ),
@@ -389,13 +387,13 @@ final class Rest_API {
 		);
 		$items = array_map(
 			static function ( \WP_Post $post ): array {
-				$config = Quizzes::config( $post->ID );
+				$config = SLMS_Quizzes::config( $post->ID );
 				return array(
 					'id'                       => $post->ID,
 					'title'                    => get_the_title( $post ),
 					'status'                   => $post->post_status,
 					'course_id'                => $config['course_id'],
-					'question_count'           => count( Quizzes::questions( $post->ID ) ),
+					'question_count'           => count( SLMS_Quizzes::questions( $post->ID ) ),
 					'pass_percentage'          => $config['pass_percentage'],
 					'max_attempts'             => $config['max_attempts'],
 					'require_lessons_complete' => $config['require_lessons_complete'],
@@ -419,10 +417,10 @@ final class Rest_API {
 			if ( ! current_user_can( 'edit_post', $quiz_id ) ) {
 				return new \WP_Error( 'simple_lms_cannot_edit_quiz', __( 'You cannot edit this quiz.', 'simple-lms' ), array( 'status' => 403 ) );
 			}
-			if ( Post_Types::QUIZ !== get_post_type( $quiz_id ) ) {
+			if ( SLMS_Post_Types::QUIZ !== get_post_type( $quiz_id ) ) {
 				return new \WP_Error( 'simple_lms_quiz_missing', __( 'The quiz is not available.', 'simple-lms' ), array( 'status' => 404 ) );
 			}
-			$config = Quizzes::config( $quiz_id );
+			$config = SLMS_Quizzes::config( $quiz_id );
 			return new \WP_REST_Response(
 				array(
 					'id'                       => $quiz_id,
@@ -432,13 +430,13 @@ final class Rest_API {
 					'pass_percentage'          => $config['pass_percentage'],
 					'max_attempts'             => $config['max_attempts'],
 					'require_lessons_complete' => $config['require_lessons_complete'],
-					'questions'                => Quizzes::questions( $quiz_id ),
+					'questions'                => SLMS_Quizzes::questions( $quiz_id ),
 				),
 				200
 			);
 		}
 
-		$payload = Quizzes::learner_payload( $quiz_id );
+		$payload = SLMS_Quizzes::learner_payload( $quiz_id );
 		if ( $payload instanceof \WP_Error ) {
 			return $payload;
 		}
@@ -462,7 +460,7 @@ final class Rest_API {
 			}
 			$quiz_id = wp_insert_post(
 				array(
-					'post_type'   => Post_Types::QUIZ,
+					'post_type'   => SLMS_Post_Types::QUIZ,
 					'post_status' => 'publish',
 					'post_title'  => $title,
 				),
@@ -471,7 +469,7 @@ final class Rest_API {
 			if ( $quiz_id instanceof \WP_Error ) {
 				return $quiz_id;
 			}
-		} elseif ( Post_Types::QUIZ !== get_post_type( $quiz_id ) || ! current_user_can( 'edit_post', $quiz_id ) ) {
+		} elseif ( SLMS_Post_Types::QUIZ !== get_post_type( $quiz_id ) || ! current_user_can( 'edit_post', $quiz_id ) ) {
 			return new \WP_Error( 'simple_lms_cannot_edit_quiz', __( 'You cannot edit this quiz.', 'simple-lms' ), array( 'status' => 403 ) );
 		} elseif ( isset( $params['title'] ) ) {
 			wp_update_post(
@@ -482,7 +480,7 @@ final class Rest_API {
 			);
 		}
 
-		$config = Quizzes::update_config( $quiz_id, $params );
+		$config = SLMS_Quizzes::update_config( $quiz_id, $params );
 
 		return new \WP_REST_Response(
 			array(
@@ -493,7 +491,7 @@ final class Rest_API {
 				'pass_percentage'          => $config['pass_percentage'],
 				'max_attempts'             => $config['max_attempts'],
 				'require_lessons_complete' => $config['require_lessons_complete'],
-				'questions'                => Quizzes::questions( $quiz_id ),
+				'questions'                => SLMS_Quizzes::questions( $quiz_id ),
 			),
 			200
 		);
@@ -507,7 +505,7 @@ final class Rest_API {
 	 */
 	public static function submit_quiz( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
 		$answers = $request->get_param( 'answers' );
-		$result  = Quizzes::submit( absint( $request->get_param( 'id' ) ), is_array( $answers ) ? $answers : array() );
+		$result  = SLMS_Quizzes::submit( absint( $request->get_param( 'id' ) ), is_array( $answers ) ? $answers : array() );
 		if ( $result instanceof \WP_Error ) {
 			return $result;
 		}
@@ -522,15 +520,15 @@ final class Rest_API {
 	 */
 	public static function download_certificate( \WP_REST_Request $request ): \WP_Error {
 		$code  = (string) $request->get_param( 'code' );
-		$found = Certificates::find_by_code( $code );
+		$found = SLMS_Certificates::find_by_code( $code );
 		if ( null === $found ) {
 			return new \WP_Error( 'simple_lms_certificate_missing', __( 'The certificate was not found.', 'simple-lms' ), array( 'status' => 404 ) );
 		}
-		if ( ! Certificates::can_download( $code ) ) {
+		if ( ! SLMS_Certificates::can_download( $code ) ) {
 			return new \WP_Error( 'simple_lms_certificate_forbidden', __( 'You cannot download this certificate.', 'simple-lms' ), array( 'status' => 403 ) );
 		}
 
-		Certificates::stream( $code );
+		SLMS_Certificates::stream( $code );
 		return new \WP_Error( 'simple_lms_certificate_stream_failed', __( 'The certificate could not be streamed.', 'simple-lms' ), array( 'status' => 500 ) );
 	}
 
@@ -544,7 +542,7 @@ final class Rest_API {
 
 		return new \WP_REST_Response(
 			array(
-				'settings' => Settings::all(),
+				'settings' => SLMS_Settings::all(),
 				'system'   => $system,
 				'status'   => $system,
 				'meta'     => self::settings_meta(),
@@ -560,7 +558,7 @@ final class Rest_API {
 	 * @return \WP_REST_Response
 	 */
 	public static function update_settings( \WP_REST_Request $request ): \WP_REST_Response {
-		$settings = Settings::update( (array) $request->get_params() );
+		$settings = SLMS_Settings::update( (array) $request->get_params() );
 		$system   = self::system_status();
 
 		return new \WP_REST_Response(
@@ -608,7 +606,7 @@ final class Rest_API {
 
 		$certificate_templates = get_posts(
 			array(
-				'post_type'      => Post_Types::CERTIFICATE,
+				'post_type'      => SLMS_Post_Types::CERTIFICATE,
 				'post_status'    => 'publish',
 				'posts_per_page' => 200,
 				'orderby'        => array( 'title' => 'ASC' ),
@@ -632,7 +630,7 @@ final class Rest_API {
 				}
 			}
 
-			$form_id = absint( Settings::get( 'verification_form_id', 0 ) );
+			$form_id = absint( SLMS_Settings::get( 'verification_form_id', 0 ) );
 			$form    = $form_id > 0 ? \GFAPI::get_form( $form_id ) : null;
 			if ( is_array( $form ) ) {
 				$templates = array();
@@ -665,8 +663,8 @@ final class Rest_API {
 		}
 
 		$reasons     = array();
-		$saved_slug  = (string) Settings::get( 'pdf_template_slug', '' );
-		$saved_id    = absint( Settings::get( 'pdf_template_id', 0 ) );
+		$saved_slug  = (string) SLMS_Settings::get( 'pdf_template_slug', '' );
+		$saved_id    = absint( SLMS_Settings::get( 'pdf_template_id', 0 ) );
 		if ( ! empty( $meta['pdf_templates'] ) && '' !== $saved_slug && ! in_array( $saved_slug, $meta['pdf_templates'], true ) ) {
 			$reasons[] = 'slug_not_in_active_configs';
 		}
@@ -688,12 +686,12 @@ final class Rest_API {
 		return array(
 			'wordpress_version' => get_bloginfo( 'version' ),
 			'php_version'       => PHP_VERSION,
-			'plugin_version'    => defined( 'SIMPLE_LMS_VERSION' ) ? SIMPLE_LMS_VERSION : '',
-			'configured'        => Settings::is_configured(),
-			'course_post_type'  => Post_Types::COURSE,
-			'lesson_post_type'  => Post_Types::LESSON,
-			'lesson_meta'       => Relationships::COURSE_LESSONS,
-			'enrollment_meta'   => Settings::ENROLLMENT_META,
+			'plugin_version'    => defined( 'SLMS_VERSION' ) ? SLMS_VERSION : '',
+			'configured'        => SLMS_Settings::is_configured(),
+			'course_post_type'  => SLMS_Post_Types::COURSE,
+			'lesson_post_type'  => SLMS_Post_Types::LESSON,
+			'lesson_meta'       => SLMS_Relationships::COURSE_LESSONS,
+			'enrollment_meta'   => SLMS_Settings::ENROLLMENT_META,
 			'presto_player'     => defined( 'PRESTO_PLAYER_VERSION' ) ? PRESTO_PLAYER_VERSION : false,
 			'woocommerce'       => class_exists( 'WooCommerce' ),
 			'pmpro'             => function_exists( 'pmpro_getMembershipLevelsForUser' ),

@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -17,18 +15,18 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Routes course verification between the legacy Gravity Forms integration
  * and the native quiz engine, mirroring the adapter pattern in Access.
  *
- * Both providers converge on Progress::mark_course_verified(), which fires
+ * Both providers converge on SLMS_Progress::mark_course_verified(), which fires
  * the unified `simple_lms_course_verified` action with a provider context
  * (provider, timestamp, reference ID, user/course pair).
  */
-final class Verification {
+final class SLMS_Verification {
 	/**
 	 * Active verification provider.
 	 *
 	 * @return string gravity_forms|native_quiz
 	 */
 	public static function provider(): string {
-		return Providers::verification_provider();
+		return SLMS_Providers::verification_provider();
 	}
 
 	/**
@@ -38,7 +36,7 @@ final class Verification {
 	 * @return string
 	 */
 	public static function url( int $course_id ): string {
-		return Providers::verification_url( $course_id );
+		return SLMS_Providers::verification_url( $course_id );
 	}
 
 	/**
@@ -51,7 +49,7 @@ final class Verification {
 	 * @return bool
 	 */
 	public static function verify( int $course_id, int $user_id, array $context = array() ): bool {
-		return Progress::mark_course_verified(
+		return SLMS_Progress::mark_course_verified(
 			$course_id,
 			absint( $context['entry_id'] ?? 0 ),
 			$user_id,

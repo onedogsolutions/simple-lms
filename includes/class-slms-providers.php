@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -17,17 +15,17 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Routes verification and certificate surfaces between legacy Gravity
  * integrations and the upcoming native quiz/certificate modules, mirroring
  * the adapter pattern in Access. Both providers converge on the
- * `simple_lms_course_verified` action fired by Progress::mark_course_verified(),
+ * `simple_lms_course_verified` action fired by SLMS_Progress::mark_course_verified(),
  * so account and certificate shortcodes remain provider-agnostic.
  */
-final class Providers {
+final class SLMS_Providers {
 	/**
 	 * Active course verification provider.
 	 *
 	 * @return string gravity_forms|native_quiz
 	 */
 	public static function verification_provider(): string {
-		return (string) Settings::get( 'verification_provider', 'gravity_forms' );
+		return (string) SLMS_Settings::get( 'verification_provider', 'gravity_forms' );
 	}
 
 	/**
@@ -36,7 +34,7 @@ final class Providers {
 	 * @return string gravity_pdf|native_certificate
 	 */
 	public static function certificate_provider(): string {
-		return (string) Settings::get( 'certificate_provider', 'gravity_pdf' );
+		return (string) SLMS_Settings::get( 'certificate_provider', 'gravity_pdf' );
 	}
 
 	/**
@@ -56,7 +54,7 @@ final class Providers {
 			return (string) apply_filters( 'simple_lms_native_verification_url', '', $course_id );
 		}
 
-		return Gravity_Forms::verification_url( $course_id );
+		return SLMS_Gravity_Forms::verification_url( $course_id );
 	}
 
 	/**
@@ -84,6 +82,6 @@ final class Providers {
 			return $url;
 		}
 
-		return Progress::certificate_url( $course_id, $user_id );
+		return SLMS_Progress::certificate_url( $course_id, $user_id );
 	}
 }

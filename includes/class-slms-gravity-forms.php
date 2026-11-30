@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Pre-populates and validates the post-course verification form.
  */
-final class Gravity_Forms {
+final class SLMS_Gravity_Forms {
 	/**
 	 * Register Gravity Forms hooks.
 	 *
@@ -47,9 +45,9 @@ final class Gravity_Forms {
 		$user       = wp_get_current_user();
 		$course_url = self::course_choice_value( $course_id, $form );
 		$values     = array(
-			(string) Settings::get( 'course_field_id', '' )       => $course_url,
-			(string) Settings::get( 'course_title_field_id', '' ) => get_the_title( $course_id ),
-			(string) Settings::get( 'user_email_field_id', '' )   => $user->user_email,
+			(string) SLMS_Settings::get( 'course_field_id', '' )       => $course_url,
+			(string) SLMS_Settings::get( 'course_title_field_id', '' ) => get_the_title( $course_id ),
+			(string) SLMS_Settings::get( 'user_email_field_id', '' )   => $user->user_email,
 		);
 
 		foreach ( (array) ( $form['fields'] ?? array() ) as $field ) {
@@ -58,9 +56,9 @@ final class Gravity_Forms {
 				continue;
 			}
 
-			if ( $field_id === (string) Settings::get( 'user_name_field_id', '' ) && 'name' === ( $field->type ?? '' ) ) {
-				$first_id = (string) Settings::get( 'user_name_first_field_id', '' );
-				$last_id  = (string) Settings::get( 'user_name_last_field_id', '' );
+			if ( $field_id === (string) SLMS_Settings::get( 'user_name_field_id', '' ) && 'name' === ( $field->type ?? '' ) ) {
+				$first_id = (string) SLMS_Settings::get( 'user_name_first_field_id', '' );
+				$last_id  = (string) SLMS_Settings::get( 'user_name_last_field_id', '' );
 				$inputs   = (array) ( $field->inputs ?? array() );
 				foreach ( $inputs as $index => $input ) {
 					$input_id = (string) ( $input['id'] ?? '' );
@@ -112,9 +110,9 @@ final class Gravity_Forms {
 			$message = __( 'Sign in before verifying your course.', 'simple-lms' );
 		} elseif ( $course_id < 1 || 'publish' !== get_post_status( $course_id ) ) {
 			$message = __( 'The selected course is not available.', 'simple-lms' );
-		} elseif ( ! Access::can_access( $course_id ) ) {
+		} elseif ( ! SLMS_Access::can_access( $course_id ) ) {
 			$message = __( 'Your account does not have access to this course.', 'simple-lms' );
-		} elseif ( ! Progress::course_progress( $course_id )['complete'] ) {
+		} elseif ( ! SLMS_Progress::course_progress( $course_id )['complete'] ) {
 			$message = __( 'Complete every lesson before requesting verification.', 'simple-lms' );
 		}
 
@@ -138,13 +136,13 @@ final class Gravity_Forms {
 			return;
 		}
 
-		$field_id  = (string) Settings::get( 'course_field_id', '' );
+		$field_id  = (string) SLMS_Settings::get( 'course_field_id', '' );
 		$course_id = '' !== $field_id ? self::course_id_from_url( (string) ( $entry[ $field_id ] ?? '' ) ) : 0;
 		if ( $course_id < 1 ) {
 			return;
 		}
 
-		Progress::mark_course_verified(
+		SLMS_Progress::mark_course_verified(
 			$course_id,
 			absint( $entry['id'] ?? 0 ),
 			get_current_user_id(),
@@ -182,7 +180,7 @@ final class Gravity_Forms {
 		if ( $entry_id > 0 && class_exists( 'GPDFAPI' ) && method_exists( 'GPDFAPI', 'get_entry_pdfs' ) ) {
 			$pdfs = \GPDFAPI::get_entry_pdfs( $entry_id );
 			if ( ! is_wp_error( $pdfs ) ) {
-				$template_slug = (string) Settings::get( 'pdf_template_slug', '' );
+				$template_slug = (string) SLMS_Settings::get( 'pdf_template_slug', '' );
 				$first_id      = '';
 				foreach ( (array) $pdfs as $key => $pdf ) {
 					if ( ! is_array( $pdf ) ) {
@@ -206,7 +204,7 @@ final class Gravity_Forms {
 			}
 		}
 
-		$form_id = absint( Settings::get( 'verification_form_id', 0 ) );
+		$form_id = absint( SLMS_Settings::get( 'verification_form_id', 0 ) );
 		if ( $form_id < 1 || ! class_exists( 'GFAPI' ) ) {
 			return '';
 		}
@@ -258,7 +256,7 @@ final class Gravity_Forms {
 		}
 
 		$course_id  = url_to_postid( $url );
-		$course_type = Post_Types::COURSE;
+		$course_type = SLMS_Post_Types::COURSE;
 		if ( $course_id > 0 && $course_type === get_post_type( $course_id ) && 'publish' === get_post_status( $course_id ) ) {
 			return $course_id;
 		}
@@ -288,7 +286,7 @@ final class Gravity_Forms {
 	 * @return string
 	 */
 	public static function verification_url( int $course_id ): string {
-		$page_id = absint( Settings::get( 'verification_page_id', 0 ) );
+		$page_id = absint( SLMS_Settings::get( 'verification_page_id', 0 ) );
 		$url     = $page_id > 0 ? get_permalink( $page_id ) : home_url( '/' );
 		if ( ! is_string( $url ) || '' === $url ) {
 			return '';
@@ -304,11 +302,11 @@ final class Gravity_Forms {
 	 * @return bool
 	 */
 	private static function is_verification_form( array $form ): bool {
-		if ( 'gravity_forms' !== Providers::verification_provider() ) {
+		if ( 'gravity_forms' !== SLMS_Providers::verification_provider() ) {
 			return false;
 		}
 
-		$form_id = absint( Settings::get( 'verification_form_id', 0 ) );
+		$form_id = absint( SLMS_Settings::get( 'verification_form_id', 0 ) );
 		if ( $form_id < 1 ) {
 			return false;
 		}
@@ -329,15 +327,15 @@ final class Gravity_Forms {
 	private static function course_id_from_request(): int {
 		$course_id = absint( $_GET['simple_lms_course'] ?? 0 );
 		if ( $course_id > 0 ) {
-			return Post_Types::COURSE === get_post_type( $course_id ) ? $course_id : 0;
+			return SLMS_Post_Types::COURSE === get_post_type( $course_id ) ? $course_id : 0;
 		}
 
-		$course_type = Post_Types::COURSE;
+		$course_type = SLMS_Post_Types::COURSE;
 		if ( ! is_singular( $course_type ) ) {
 			return 0;
 		}
 
-		return Progress::course_for_lesson( get_queried_object_id() );
+		return SLMS_Progress::course_for_lesson( get_queried_object_id() );
 	}
 
 	/**
@@ -346,7 +344,7 @@ final class Gravity_Forms {
 	 * @return int
 	 */
 	private static function submitted_course_id(): int {
-		$field_id = (string) Settings::get( 'course_field_id', '' );
+		$field_id = (string) SLMS_Settings::get( 'course_field_id', '' );
 		if ( '' === $field_id ) {
 			return 0;
 		}
@@ -369,7 +367,7 @@ final class Gravity_Forms {
 	 * @return string
 	 */
 	private static function course_choice_value( int $course_id, array $form ): string {
-		$field_id = (string) Settings::get( 'course_field_id', '' );
+		$field_id = (string) SLMS_Settings::get( 'course_field_id', '' );
 		$path     = self::url_path( (string) get_permalink( $course_id ) );
 		foreach ( (array) ( $form['fields'] ?? array() ) as $field ) {
 			if ( $field_id !== (string) ( $field->id ?? '' ) ) {

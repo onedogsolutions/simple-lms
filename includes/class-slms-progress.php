@@ -7,8 +7,6 @@
 
 declare(strict_types=1);
 
-namespace SimpleLMS;
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -16,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Reads course relationships and stores idempotent learner state in user meta.
  */
-final class Progress {
+final class SLMS_Progress {
 	/**
 	 * Get ordered lesson IDs for a course.
 	 *
@@ -24,7 +22,7 @@ final class Progress {
 	 * @return int[]
 	 */
 	public static function lesson_ids_for_course( int $course_id ): array {
-		return Relationships::get_course_lesson_ids( $course_id );
+		return SLMS_Relationships::get_course_lesson_ids( $course_id );
 	}
 
 	/**
@@ -44,7 +42,7 @@ final class Progress {
 	 * @return int[]
 	 */
 	public static function course_ids_for_lesson( int $lesson_id ): array {
-		return Relationships::get_lesson_courses( $lesson_id );
+		return SLMS_Relationships::get_lesson_courses( $lesson_id );
 	}
 
 	/**
@@ -56,7 +54,7 @@ final class Progress {
 	public static function course_for_lesson( int $lesson_id ): int {
 		$course_ids = self::course_ids_for_lesson( $lesson_id );
 		foreach ( $course_ids as $course_id ) {
-			if ( Access::can_access( $course_id ) ) {
+			if ( SLMS_Access::can_access( $course_id ) ) {
 				return $course_id;
 			}
 		}
@@ -91,12 +89,12 @@ final class Progress {
 		$lesson_id = absint( $lesson_id );
 		$next_id   = self::first_incomplete_lesson( $course_id, $user_id );
 		if ( $next_id > 0 ) {
-			return Relationships::lesson_url( $next_id, $course_id );
+			return SLMS_Relationships::lesson_url( $next_id, $course_id );
 		}
 		if ( self::course_progress( $course_id, $user_id )['complete'] ) {
-			return Providers::verification_url( $course_id );
+			return SLMS_Providers::verification_url( $course_id );
 		}
-		return $lesson_id > 0 ? Relationships::lesson_url( $lesson_id, $course_id ) : (string) get_permalink( $course_id );
+		return $lesson_id > 0 ? SLMS_Relationships::lesson_url( $lesson_id, $course_id ) : (string) get_permalink( $course_id );
 	}
 
 	/**
@@ -113,8 +111,8 @@ final class Progress {
 		$course_id = self::resolve_course_id( $lesson_id, $course_id );
 
 		if ( $lesson_id < 1 || $course_id < 1 || $user_id < 1
-			|| Post_Types::LESSON !== get_post_type( $lesson_id )
-			|| Post_Types::COURSE !== get_post_type( $course_id )
+			|| SLMS_Post_Types::LESSON !== get_post_type( $lesson_id )
+			|| SLMS_Post_Types::COURSE !== get_post_type( $course_id )
 			|| 'publish' !== get_post_status( $lesson_id ) ) {
 			return false;
 		}
@@ -123,11 +121,11 @@ final class Progress {
 			return false;
 		}
 
-		if ( ! Access::can_access( $course_id, $user_id ) ) {
+		if ( ! SLMS_Access::can_access( $course_id, $user_id ) ) {
 			return false;
 		}
 
-		$meta_key = (string) Settings::get( 'completed_lessons_meta', '_slms_completed_lessons' );
+		$meta_key = (string) SLMS_Settings::get( 'completed_lessons_meta', '_slms_completed_lessons' );
 		$progress = get_user_meta( $user_id, $meta_key, true );
 		$progress = is_array( $progress ) ? $progress : array();
 
@@ -166,7 +164,7 @@ final class Progress {
 	 */
 	public static function completed_lesson_ids( int $user_id = 0 ): array {
 		$user_id  = $user_id > 0 ? $user_id : get_current_user_id();
-		$meta_key = (string) Settings::get( 'completed_lessons_meta', '_slms_completed_lessons' );
+		$meta_key = (string) SLMS_Settings::get( 'completed_lessons_meta', '_slms_completed_lessons' );
 		$progress = get_user_meta( $user_id, $meta_key, true );
 
 		return is_array( $progress )
@@ -224,10 +222,10 @@ final class Progress {
 	public static function sync_course_completion( int $course_id, int $user_id = 0 ): void {
 		$course_id = absint( $course_id );
 		$user_id   = $user_id > 0 ? $user_id : get_current_user_id();
-		if ( Post_Types::COURSE !== get_post_type( $course_id ) || $user_id < 1 ) {
+		if ( SLMS_Post_Types::COURSE !== get_post_type( $course_id ) || $user_id < 1 ) {
 			return;
 		}
-		$meta_key  = (string) Settings::get( 'completed_courses_meta', '_slms_completed_courses' );
+		$meta_key  = (string) SLMS_Settings::get( 'completed_courses_meta', '_slms_completed_courses' );
 		$completed = get_user_meta( $user_id, $meta_key, true );
 		$completed = is_array( $completed ) ? $completed : array();
 		$progress  = self::course_progress( $course_id, $user_id );
@@ -264,21 +262,21 @@ final class Progress {
 			return false;
 		}
 
-		if ( '' === $pdf_config_id && $entry_id > 0 && class_exists( Gravity_Forms::class ) ) {
-			$pdf_config_id = Gravity_Forms::resolve_pdf_configuration_for_entry( $entry_id );
+		if ( '' === $pdf_config_id && $entry_id > 0 && class_exists( SLMS_Gravity_Forms::class ) ) {
+			$pdf_config_id = SLMS_Gravity_Forms::resolve_pdf_configuration_for_entry( $entry_id );
 		}
 
 		$provider     = sanitize_key( (string) ( $context['provider'] ?? ( $entry_id > 0 ? 'gravity_forms' : 'native_quiz' ) ) );
 		$reference_id = (string) ( $context['reference_id'] ?? ( $entry_id > 0 ? (string) $entry_id : '' ) );
 		$verified_at  = current_time( 'mysql' );
 
-		$meta_key = (string) Settings::get( 'verified_courses_meta', '_slms_verified_courses' );
+		$meta_key = (string) SLMS_Settings::get( 'verified_courses_meta', '_slms_verified_courses' );
 		$verified = get_user_meta( $user_id, $meta_key, true );
 		$verified = is_array( $verified ) ? $verified : array();
 
 		$verified[ $course_id ] = array(
 			'entry_id'      => absint( $entry_id ),
-			'form_id'       => absint( Settings::get( 'verification_form_id', 0 ) ),
+			'form_id'       => absint( SLMS_Settings::get( 'verification_form_id', 0 ) ),
 			'pdf_config_id' => $pdf_config_id,
 			'verified_at'   => $verified_at,
 			'provider'      => $provider,
@@ -339,7 +337,7 @@ final class Progress {
 	 */
 	public static function verified_courses( int $user_id = 0 ): array {
 		$user_id  = $user_id > 0 ? $user_id : get_current_user_id();
-		$meta_key = (string) Settings::get( 'verified_courses_meta', '_slms_verified_courses' );
+		$meta_key = (string) SLMS_Settings::get( 'verified_courses_meta', '_slms_verified_courses' );
 		$verified = get_user_meta( $user_id, $meta_key, true );
 
 		return is_array( $verified ) ? $verified : array();
@@ -364,8 +362,8 @@ final class Progress {
 		$form_id       = absint( $verified[ $course_id ]['form_id'] ?? 0 );
 		$pdf_config_id = (string) ( $verified[ $course_id ]['pdf_config_id'] ?? '' );
 
-		if ( '' === $pdf_config_id && $entry_id > 0 && class_exists( Gravity_Forms::class ) ) {
-			$pdf_config_id = Gravity_Forms::resolve_pdf_configuration_for_entry( $entry_id );
+		if ( '' === $pdf_config_id && $entry_id > 0 && class_exists( SLMS_Gravity_Forms::class ) ) {
+			$pdf_config_id = SLMS_Gravity_Forms::resolve_pdf_configuration_for_entry( $entry_id );
 		}
 
 		if ( $entry_id < 1 || $form_id < 1 || '' === $pdf_config_id ) {
