@@ -119,6 +119,7 @@ Namespace: `/wp-json/simple-lms/v1/`
 - `GET /courses` — lists courses for the Curriculum Builder.
 - `GET /lessons` — searches canonical lessons for the Curriculum Builder.
 - `POST /courses/{id}/lessons` — saves an ordered curriculum and synchronizes reverse lookups.
+- `GET /videos` — searches the Presto Player Media Hub (`pp_video_block`) with pagination.
 - `GET /settings` — returns settings and system status for administrators.
 - `POST /settings` — validates and saves administrator settings.
 
@@ -219,6 +220,65 @@ User reported the settings dashboard blank (`Cannot read properties of undefined
 - Browser verification through a temporary Novamira admin session: all 17 checks passed — three settings tabs render, mismatch banner present, General/Integrations/Advanced fields correct, and the Lesson Video panel shows the assigned video (ID 940) with live search returning "Melasma and Laser Hair Removal" (#938) from the 27-video library. No console errors. Screenshots: `/tmp/integrations-tab.png`, `/tmp/advanced-tab.png`.
 - The earlier pending render check was approved and confirmed frontend player injection on lesson 1873 (`simple-lms-lesson-video` wrapper with a rendered player).
 
+## Native quizzes, native certificates, and provider seam (2026-11-30, local only)
+
+Implemented locally and validated; not deployed to staging. Gate 0 repo hygiene completed first: `.novamira-phase0-audit.php` and `.novamira-upload.py` were inspected (no credentials, endpoints, or secrets in the files or in git history — upload tokens are fetched at runtime), untracked via `git rm --cached`, and `.gitignore` now excludes all `/.novamira-*` artifacts. No credential rotation was required.
+
+### Phase 5 — provider seam
+
+- `includes/class-verification.php` (facade) and `includes/class-certificates.php` (facade + native engine) mirror the Access adapter pattern. `Providers` keeps URL routing; `verification_provider` / `certificate_provider` dispatch to Gravity Forms / Gravity PDF or the native engines.
+- Unified completion contract: `Progress::mark_course_verified()` accepts a provider context and fires `simple_lms_course_verified` with the legacy three arguments plus a fourth context array (`provider`, `reference_id`, `verified_at`, `user_id`, `course_id`). Existing three-arg listeners are unaffected. Verified-course meta now stores `provider` and `reference_id`.
+- Dual-read certificate ledger: `Providers::certificate_url()` resolves an issued native record first (regardless of the active engine) and falls back to the historical Gravity PDF URL. `[simple_lms_certificates]` / `[simple_lms_account]` aggregate both sources; native rows render frozen snapshot titles and issue dates.
+
+### Phase 6 — native quizzes
+
+- `slms_quiz` CPT (non-public, `show_in_rest`) with `_slms_quiz_questions` (answer keys registered with `show_in_rest = false`), `_slms_quiz_pass_percentage` (default 80), `_slms_quiz_max_attempts` (0 = unlimited), `_slms_quiz_require_lessons_complete` (default true). Course binding `_slms_quiz_id` with synchronized reverse meta `_slms_quiz_course_id`; a quiz verifies exactly one course.
+- Question types: `single_choice`, `multi_choice`, `true_false`, `attestation`. An unsigned attestation blocks a pass regardless of score (matches the legacy signed-checkbox verification).
+- Attempt audit: append-only immutable records in `_slms_quiz_attempts` user meta (UUID attempt ID, quiz/course, score, passed, pass threshold, answers snapshot, timestamp). User meta was chosen over a custom table to stay consistent with the plugin's learner-state storage and the dependency-free test harness.
+- REST: `GET /quizzes` (admin list), `GET /quizzes/{id}` (learner payload strips every `correct` key; `?context=edit` for admins), `POST /quizzes/{id}` (create with `id=0` / update), `POST /quizzes/{id}/submit` (enrollment + lesson prerequisite + attempt budget enforced server-side; passing fires the unified verification hook).
+- UI: `src/admin/QuizBuilder.jsx` (question CRUD, type selector, correct-answer marking, up/down reorder, passing score, attempt budget, course assignment) inside the existing Shadow DOM Tailwind bundle; `src/frontend/quiz.js` + `quiz.css` vanilla ES2022 runner (nonce-authenticated fetch, native radio/checkbox keyboard access, instant pass/fail, retry state, certificate link). Quiz auto-places on single `slms_course` pages under the native provider; `[simple_lms_quiz id="…"]` supports custom layouts.
+
+### Phase 7 — native certificates
+
+- `slms_certificate` template CPT with layout preset, orientation, background/logo/signature attachment IDs, signature name, and HTML body supporting `{student_name}`, `{student_email}`, `{course_title}`, `{completion_date}`, `{certificate_code}`, `{site_name}`. Course binding `_slms_certificate_id`; site default `default_certificate_template_id`; built-in layout when neither is set. PHP meta boxes edit templates and course bindings.
+- Issuance on `simple_lms_course_verified` when `certificate_provider = native_certificate`: idempotent per user+course, UUID code, frozen `student_name` / `course_title` / email / dates. Records in `_slms_certificates` user meta; public code→owner index in the `simple_lms_certificate_codes` option (autoload off).
+- PDF: Dompdf 3.1.6 scoped via Strauss under `SimpleLMS\Vendor\` (committed `vendor-prefixed/`, `composer prefix`). Strauss cannot rewrite two php-font-lib patterns (interpolated `"FontLib\$type\TableDirectoryEntry"` and fixed-depth `getFontType()` namespace indexing); `bin/patch-scoped-vendor.php` patches both after every prefix run. Verified: the scoped autoloader never declares global `Dompdf\Dompdf`, so Gravity PDF coexistence is safe. `certificate_pdf_enabled = false` or any rendering failure falls back to the CSS 2.1 HTML print preview.
+- Download: `GET /certificates/{code}/download` (nonce query arg for browser links) verifies ownership or `manage_options`, streams `application/pdf` with Content-Disposition, HTML fallback otherwise. `[simple_lms_verify_certificate]` exposes only name, course, and issue date.
+
+### Validation
+
+- `php tests/run.php`: 216 assertions passed (124 prior + 92 new), including provider routing, answer-key stripping, server-side grading, attestation gate, prerequisite and attempt-budget enforcement, attempt immutability, unified hook context, idempotent issuance, frozen snapshots, 403/404 download rejection, dual-read ledger, real scoped-Dompdf PDF output, and public verification privacy.
+- `npm run build` clean; `build/frontend/quiz.js` + `quiz.css` emitted; QuizBuilder utilities compiled into the shadow-scoped `admin.css`; zero jQuery references in `src/frontend/`.
+- PHP syntax checks passed for the bootstrap, all includes, tests, and the patch script.
+
+## Staging deployment and native E2E pilot (2026-11-30, approved)
+
+User approved "Deploy + full validation". All Novamira calls completed without a site-side human-confirmation gate.
+
+Deployment: hash-verified ZIP (sha256 `913cae1a…b320`, 416 files, 4,442,028 bytes) uploaded to `wp-content/uploads/` and extracted over `wp-content/plugins/simple-lms/` (execution `44d829d5…`). `simple_lms_settings` confirmed byte-identical after extraction. Runtime checks ran after the 60s OPcache window.
+
+Legacy-mode regression (providers stayed `gravity_forms` / `gravity_pdf`):
+
+- New classes/methods load; `slms_quiz` / `slms_certificate` CPTs register; all four new REST routes register.
+- Scoped `SimpleLMS\Vendor\Dompdf\Dompdf` loads while Gravity PDF (`GPDFAPI`) and Gravity Forms (`GFAPI`) remain active; global `Dompdf\Dompdf` is never declared — no autoloader collision.
+- `GET /settings` = 200 (legacy providers hydrate from defaults; stored option remains the original 24-key flat array), `GET /videos` = 200 with 27 Media Hub videos.
+- Lesson 1873 video renderer still injects the player (video 851); `the_content` filters registered at priorities 20 (video) and 21 (quiz).
+
+Native E2E pilot (test fixtures only; native providers enabled for ~0.6s inside one execute-php call, then settings restored byte-identically in the same call):
+
+1. Quiz locked before lesson completion; locked submit rejected (`simple_lms_quiz_locked`); learner payload strips answer keys.
+2. Lesson completed through the canonical completion contract → quiz unlocked.
+3. Failing attempt: score 50, no certificate, 1 immutable attempt logged.
+4. Passing attempt: score 100, `simple_lms_course_verified` recorded with provider `native_quiz` and attempt reference; certificate `817d0f24-2920-4f6d-a59d-054d990eeece` issued and indexed.
+5. PDF generated in-process alongside active Gravity PDF: 18,105 bytes, `%PDF-1.7`, no memory or autoloader errors.
+6. HTTP download verified over HTTPS loopback with a 10-minute pilot-user session (created and destroyed in-call): owner 200 `application/pdf` with `Content-Disposition: inline; filename="certificate-817d0f24.pdf"`; unknown code 404; anonymous 401; non-owner rejection verified. Application passwords are disabled by site policy and were not bypassed (the one temporary password created during diagnosis was deleted in-call).
+7. `[simple_lms_verify_certificate]` validates the code and exposes only name/course/date (no email).
+8. Dual-read: with the engine switched back to `gravity_pdf`, the native certificate URL still resolves, and the ledger shortcode aggregates the native row plus a synthetic legacy row on the pilot user (synthetic verification removed afterwards).
+
+Pilot fixtures retained for future regressions (published, pilot-prefixed): course `1899` (SimpleLMS Pilot Course), legacy-test course `1903`, lesson `1900` (video 940), quiz `1901`, certificate template `1902`, user `1526` (`slms-pilot-learner`). The issued pilot certificate and its code index entry remain. The uploaded deployment ZIP remains in uploads under its sha256 name.
+
+Cutover gate: staging pass recorded. Course-by-course migration off Gravity Forms / Gravity PDF may now be scheduled, but each cutover still requires separate approval; the live Gravity Form `5` field `18` legacy `/course/...` URL reconciliation and the account-page certificate tab layout remain untouched.
+
 ## Exact next task
 
-Settings refactor, generic lesson video picker, and provider seams are implemented, deployed, and browser-verified on staging (124 local assertions; 17/17 browser checks). Remaining: the approved learner-account playback test (`endedMedia` → `POST /complete` → progress + next-lesson navigation) and shortcode smoke tests (`[simple_lms_courses]`, `[simple_lms_account]`, `[simple_lms_certificates]`). Learner-facing runtime acceptance, form submissions, certificate changes, and legacy-plugin decommissioning remain blocked until separately approved.
+Native quizzes, native certificates, and the provider seam are implemented, locally validated (216 assertions), deployed, and E2E-verified on staging with settings restored to legacy mode. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`) and shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule. Local changes are uncommitted; commit when ready.

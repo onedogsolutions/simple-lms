@@ -117,6 +117,67 @@ final class Rest_API {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/quizzes',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( self::class, 'quizzes' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'edit_posts' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/quizzes/(?P<id>\d+)',
+			array(
+				array(
+					'methods'             => \WP_REST_Server::READABLE,
+					'callback'            => array( self::class, 'get_quiz' ),
+					'permission_callback' => static fn(): bool => is_user_logged_in(),
+					'args'                => array(
+						'id'      => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+						'context' => array( 'type' => 'string', 'sanitize_callback' => 'sanitize_key' ),
+					),
+				),
+				array(
+					'methods'             => \WP_REST_Server::CREATABLE,
+					'callback'            => array( self::class, 'update_quiz' ),
+					'permission_callback' => static fn(): bool => current_user_can( 'edit_posts' ),
+					'args'                => array(
+						'id' => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/quizzes/(?P<id>\d+)/submit',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( self::class, 'submit_quiz' ),
+				'permission_callback' => static fn(): bool => is_user_logged_in(),
+				'args'                => array(
+					'id'      => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					'answers' => array( 'type' => 'object', 'required' => true ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/certificates/(?P<code>[a-f0-9\-]+)/download',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( self::class, 'download_certificate' ),
+				'permission_callback' => static fn(): bool => is_user_logged_in(),
+				'args'                => array(
+					'code' => array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/settings',
 			array(
 				array(
@@ -313,6 +374,167 @@ final class Rest_API {
 	}
 
 	/**
+	 * List quizzes for the admin Quiz Builder.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public static function quizzes(): \WP_REST_Response {
+		$posts = get_posts(
+			array(
+				'post_type'      => Post_Types::QUIZ,
+				'post_status'    => array( 'publish', 'draft', 'pending', 'private' ),
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+		$items = array_map(
+			static function ( \WP_Post $post ): array {
+				$config = Quizzes::config( $post->ID );
+				return array(
+					'id'                       => $post->ID,
+					'title'                    => get_the_title( $post ),
+					'status'                   => $post->post_status,
+					'course_id'                => $config['course_id'],
+					'question_count'           => count( Quizzes::questions( $post->ID ) ),
+					'pass_percentage'          => $config['pass_percentage'],
+					'max_attempts'             => $config['max_attempts'],
+					'require_lessons_complete' => $config['require_lessons_complete'],
+				);
+			},
+			$posts
+		);
+		return new \WP_REST_Response( array( 'quizzes' => $items ), 200 );
+	}
+
+	/**
+	 * Get one quiz: sanitized learner payload, or the full editor payload.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function get_quiz( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$quiz_id = absint( $request->get_param( 'id' ) );
+
+		if ( 'edit' === (string) $request->get_param( 'context' ) ) {
+			if ( ! current_user_can( 'edit_post', $quiz_id ) ) {
+				return new \WP_Error( 'simple_lms_cannot_edit_quiz', __( 'You cannot edit this quiz.', 'simple-lms' ), array( 'status' => 403 ) );
+			}
+			if ( Post_Types::QUIZ !== get_post_type( $quiz_id ) ) {
+				return new \WP_Error( 'simple_lms_quiz_missing', __( 'The quiz is not available.', 'simple-lms' ), array( 'status' => 404 ) );
+			}
+			$config = Quizzes::config( $quiz_id );
+			return new \WP_REST_Response(
+				array(
+					'id'                       => $quiz_id,
+					'title'                    => get_the_title( $quiz_id ),
+					'status'                   => get_post_status( $quiz_id ),
+					'course_id'                => $config['course_id'],
+					'pass_percentage'          => $config['pass_percentage'],
+					'max_attempts'             => $config['max_attempts'],
+					'require_lessons_complete' => $config['require_lessons_complete'],
+					'questions'                => Quizzes::questions( $quiz_id ),
+				),
+				200
+			);
+		}
+
+		$payload = Quizzes::learner_payload( $quiz_id );
+		if ( $payload instanceof \WP_Error ) {
+			return $payload;
+		}
+		return new \WP_REST_Response( $payload, 200 );
+	}
+
+	/**
+	 * Create or update a quiz from the admin Quiz Builder.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function update_quiz( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$quiz_id = absint( $request->get_param( 'id' ) );
+		$params  = (array) $request->get_params();
+
+		if ( $quiz_id < 1 ) {
+			$title = sanitize_text_field( (string) ( $params['title'] ?? '' ) );
+			if ( '' === $title ) {
+				return new \WP_Error( 'simple_lms_quiz_title_required', __( 'A quiz title is required.', 'simple-lms' ), array( 'status' => 400 ) );
+			}
+			$quiz_id = wp_insert_post(
+				array(
+					'post_type'   => Post_Types::QUIZ,
+					'post_status' => 'publish',
+					'post_title'  => $title,
+				),
+				true
+			);
+			if ( $quiz_id instanceof \WP_Error ) {
+				return $quiz_id;
+			}
+		} elseif ( Post_Types::QUIZ !== get_post_type( $quiz_id ) || ! current_user_can( 'edit_post', $quiz_id ) ) {
+			return new \WP_Error( 'simple_lms_cannot_edit_quiz', __( 'You cannot edit this quiz.', 'simple-lms' ), array( 'status' => 403 ) );
+		} elseif ( isset( $params['title'] ) ) {
+			wp_update_post(
+				array(
+					'ID'         => $quiz_id,
+					'post_title' => sanitize_text_field( (string) $params['title'] ),
+				)
+			);
+		}
+
+		$config = Quizzes::update_config( $quiz_id, $params );
+
+		return new \WP_REST_Response(
+			array(
+				'success'                  => true,
+				'id'                       => $quiz_id,
+				'title'                    => get_the_title( $quiz_id ),
+				'course_id'                => $config['course_id'],
+				'pass_percentage'          => $config['pass_percentage'],
+				'max_attempts'             => $config['max_attempts'],
+				'require_lessons_complete' => $config['require_lessons_complete'],
+				'questions'                => Quizzes::questions( $quiz_id ),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Grade and log an enrolled learner's quiz submission.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function submit_quiz( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$answers = $request->get_param( 'answers' );
+		$result  = Quizzes::submit( absint( $request->get_param( 'id' ) ), is_array( $answers ) ? $answers : array() );
+		if ( $result instanceof \WP_Error ) {
+			return $result;
+		}
+		return new \WP_REST_Response( $result, 200 );
+	}
+
+	/**
+	 * Stream a native certificate download after an ownership check.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_Error
+	 */
+	public static function download_certificate( \WP_REST_Request $request ): \WP_Error {
+		$code  = (string) $request->get_param( 'code' );
+		$found = Certificates::find_by_code( $code );
+		if ( null === $found ) {
+			return new \WP_Error( 'simple_lms_certificate_missing', __( 'The certificate was not found.', 'simple-lms' ), array( 'status' => 404 ) );
+		}
+		if ( ! Certificates::can_download( $code ) ) {
+			return new \WP_Error( 'simple_lms_certificate_forbidden', __( 'You cannot download this certificate.', 'simple-lms' ), array( 'status' => 403 ) );
+		}
+
+		Certificates::stream( $code );
+		return new \WP_Error( 'simple_lms_certificate_stream_failed', __( 'The certificate could not be streamed.', 'simple-lms' ), array( 'status' => 500 ) );
+	}
+
+	/**
 	 * Get settings and system status for the admin shell.
 	 *
 	 * @return \WP_REST_Response
@@ -378,10 +600,26 @@ final class Rest_API {
 			'forms'                       => array(),
 			'pdf_templates'               => array(),
 			'pdf_template_posts'          => array(),
+			'certificate_templates'       => array(),
 			'gravity_pdf_mismatch'        => false,
 			'gravity_pdf_mismatch_reasons' => array(),
 			'presto_player'               => post_type_exists( 'pp_video_block' ),
 		);
+
+		$certificate_templates = get_posts(
+			array(
+				'post_type'      => Post_Types::CERTIFICATE,
+				'post_status'    => 'publish',
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+		foreach ( $certificate_templates as $certificate_template ) {
+			$meta['certificate_templates'][] = array(
+				'id'    => $certificate_template->ID,
+				'title' => get_the_title( $certificate_template ),
+			);
+		}
 
 		if ( class_exists( 'GFAPI' ) && method_exists( 'GFAPI', 'get_forms' ) ) {
 			$forms = \GFAPI::get_forms();

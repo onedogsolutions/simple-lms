@@ -17,9 +17,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Registers the native content schema and its admin columns.
  */
 final class Post_Types {
-	public const COURSE  = 'slms_course';
-	public const LESSON  = 'slms_lesson';
-	public const ARCHIVE = 'courses';
+	public const COURSE      = 'slms_course';
+	public const LESSON      = 'slms_lesson';
+	public const QUIZ        = 'slms_quiz';
+	public const CERTIFICATE = 'slms_certificate';
+	public const ARCHIVE     = 'courses';
 
 	/**
 	 * Register WordPress hooks.
@@ -36,6 +38,10 @@ final class Post_Types {
 		add_filter( 'the_content', array( self::class, 'filter_lesson_content' ), 20 );
 		add_action( 'add_meta_boxes', array( self::class, 'add_video_meta_box' ) );
 		add_action( 'save_post_' . self::LESSON, array( self::class, 'save_video_meta' ), 10, 2 );
+		add_action( 'add_meta_boxes', array( self::class, 'add_course_meta_boxes' ) );
+		add_action( 'save_post_' . self::COURSE, array( self::class, 'save_course_meta' ), 10, 2 );
+		add_action( 'add_meta_boxes', array( self::class, 'add_certificate_meta_boxes' ) );
+		add_action( 'save_post_' . self::CERTIFICATE, array( self::class, 'save_certificate_meta' ), 10, 2 );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_video_picker' ) );
 		add_action( 'admin_print_footer_scripts', array( self::class, 'print_video_picker_config' ) );
 	}
@@ -97,6 +103,42 @@ final class Post_Types {
 			)
 		);
 
+		register_post_type(
+			self::QUIZ,
+			array(
+				'labels'          => array(
+					'name'          => __( 'Quizzes', 'simple-lms' ),
+					'singular_name' => __( 'Quiz', 'simple-lms' ),
+					'menu_name'     => __( 'Quizzes', 'simple-lms' ),
+					'add_new_item'  => __( 'Add New Quiz', 'simple-lms' ),
+					'edit_item'     => __( 'Edit Quiz', 'simple-lms' ),
+				),
+				'public'          => false,
+				'show_ui'         => true,
+				'show_in_rest'    => true,
+				'menu_icon'       => 'dashicons-forms',
+				'supports'        => array( 'title' ),
+			)
+		);
+
+		register_post_type(
+			self::CERTIFICATE,
+			array(
+				'labels'          => array(
+					'name'          => __( 'Certificate Templates', 'simple-lms' ),
+					'singular_name' => __( 'Certificate Template', 'simple-lms' ),
+					'menu_name'     => __( 'Certificate Templates', 'simple-lms' ),
+					'add_new_item'  => __( 'Add New Certificate Template', 'simple-lms' ),
+					'edit_item'     => __( 'Edit Certificate Template', 'simple-lms' ),
+				),
+				'public'          => false,
+				'show_ui'         => true,
+				'show_in_rest'    => true,
+				'menu_icon'       => 'dashicons-awards',
+				'supports'        => array( 'title' ),
+			)
+		);
+
 		register_taxonomy(
 			'slms_course_cat',
 			array( self::COURSE, self::LESSON ),
@@ -119,6 +161,8 @@ final class Post_Types {
 		self::register_meta( self::COURSE, '_slms_course_price', 'number' );
 		self::register_meta( self::COURSE, '_lms_completion_redirect', 'string' );
 		self::register_meta( self::COURSE, '_lms_pmpro_levels', 'array' );
+		self::register_meta( self::COURSE, '_slms_quiz_id', 'integer' );
+		self::register_meta( self::COURSE, '_slms_certificate_id', 'integer' );
 		self::register_meta( self::LESSON, '_slms_course_ids', 'array' );
 		self::register_meta( self::LESSON, '_lms_lesson_type', 'string' );
 		self::register_meta( self::LESSON, '_lms_presto_video_id', 'integer' );
@@ -128,6 +172,20 @@ final class Post_Types {
 		self::register_meta( self::LESSON, '_lms_quiz_pass_score', 'number' );
 		self::register_meta( self::LESSON, '_lms_drip_days', 'integer' );
 		self::register_meta( self::LESSON, '_lms_video_gate_pct', 'integer' );
+
+		// Quiz answer keys must never leak through the core REST meta surface.
+		self::register_meta( self::QUIZ, '_slms_quiz_questions', 'array', false, array( Quizzes::class, 'sanitize_questions' ) );
+		self::register_meta( self::QUIZ, '_slms_quiz_pass_percentage', 'integer' );
+		self::register_meta( self::QUIZ, '_slms_quiz_max_attempts', 'integer' );
+		self::register_meta( self::QUIZ, '_slms_quiz_require_lessons_complete', 'boolean' );
+
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_layout', 'string' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_orientation', 'string' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_background_id', 'integer' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_logo_id', 'integer' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_signature_id', 'integer' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_signature_name', 'string' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_body', 'string', true, 'wp_kses_post' );
 	}
 
 	/**
@@ -439,22 +497,230 @@ final class Post_Types {
 	}
 
 	/**
-	 * Register one protected post meta field.
+	 * Register the quiz and certificate assignment meta box on courses.
 	 *
-	 * @param string $post_type Post type.
-	 * @param string $key       Meta key.
-	 * @param string $type      REST schema type.
 	 * @return void
 	 */
-	private static function register_meta( string $post_type, string $key, string $type ): void {
+	public static function add_course_meta_boxes(): void {
+		add_meta_box(
+			'slms_course_verification',
+			__( 'Verification & Certificate', 'simple-lms' ),
+			array( self::class, 'course_meta_box' ),
+			self::COURSE,
+			'side',
+			'default'
+		);
+	}
+
+	/**
+	 * Render the course quiz and certificate template selectors.
+	 *
+	 * @param \WP_Post $post Course post.
+	 * @return void
+	 */
+	public static function course_meta_box( \WP_Post $post ): void {
+		wp_nonce_field( 'slms_save_course_meta', 'slms_course_meta_nonce' );
+		$quiz_id        = absint( get_post_meta( $post->ID, '_slms_quiz_id', true ) );
+		$certificate_id = absint( get_post_meta( $post->ID, '_slms_certificate_id', true ) );
+		?>
+		<p>
+			<label for="slms-course-quiz"><?php esc_html_e( 'Course Quiz', 'simple-lms' ); ?></label>
+			<select name="slms_course_quiz_id" id="slms-course-quiz" class="widefat">
+				<option value="0"><?php esc_html_e( 'None', 'simple-lms' ); ?></option>
+				<?php foreach ( self::published_posts( self::QUIZ ) as $quiz ) : ?>
+					<option value="<?php echo absint( $quiz->ID ); ?>" <?php selected( $quiz_id, $quiz->ID ); ?>><?php echo esc_html( get_the_title( $quiz ) ); ?></option>
+				<?php endforeach; ?>
+			</select>
+		</p>
+		<p>
+			<label for="slms-course-certificate"><?php esc_html_e( 'Certificate Template', 'simple-lms' ); ?></label>
+			<select name="slms_course_certificate_id" id="slms-course-certificate" class="widefat">
+				<option value="0"><?php esc_html_e( 'Site default', 'simple-lms' ); ?></option>
+				<?php foreach ( self::published_posts( self::CERTIFICATE ) as $template ) : ?>
+					<option value="<?php echo absint( $template->ID ); ?>" <?php selected( $certificate_id, $template->ID ); ?>><?php echo esc_html( get_the_title( $template ) ); ?></option>
+				<?php endforeach; ?>
+			</select>
+		</p>
+		<p class="description"><?php esc_html_e( 'Used when the native quiz and certificate providers are enabled in Settings.', 'simple-lms' ); ?></p>
+		<?php
+	}
+
+	/**
+	 * Persist the course quiz and certificate assignments.
+	 *
+	 * @param int      $post_id Course post ID.
+	 * @param \WP_Post $post    Course post.
+	 * @return void
+	 */
+	public static function save_course_meta( int $post_id, \WP_Post $post ): void {
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+			return;
+		}
+		if ( ! isset( $_POST['slms_course_meta_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['slms_course_meta_nonce'] ) ), 'slms_save_course_meta' ) ) {
+			return;
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+			return;
+		}
+
+		if ( isset( $_POST['slms_course_quiz_id'] ) ) {
+			Quizzes::bind_course( absint( $_POST['slms_course_quiz_id'] ), $post_id );
+		}
+		if ( isset( $_POST['slms_course_certificate_id'] ) ) {
+			update_post_meta( $post_id, '_slms_certificate_id', absint( $_POST['slms_course_certificate_id'] ) );
+		}
+	}
+
+	/**
+	 * Register the design meta box on certificate templates.
+	 *
+	 * @return void
+	 */
+	public static function add_certificate_meta_boxes(): void {
+		add_meta_box(
+			'slms_certificate_design',
+			__( 'Certificate Design', 'simple-lms' ),
+			array( self::class, 'certificate_meta_box' ),
+			self::CERTIFICATE,
+			'normal',
+			'default'
+		);
+	}
+
+	/**
+	 * Render the certificate template design fields.
+	 *
+	 * @param \WP_Post $post Certificate template post.
+	 * @return void
+	 */
+	public static function certificate_meta_box( \WP_Post $post ): void {
+		wp_nonce_field( 'slms_save_certificate_meta', 'slms_certificate_meta_nonce' );
+		$layout      = (string) get_post_meta( $post->ID, '_slms_certificate_layout', true );
+		$orientation = (string) get_post_meta( $post->ID, '_slms_certificate_orientation', true );
+		$body        = (string) get_post_meta( $post->ID, '_slms_certificate_body', true );
+		?>
+		<p>
+			<label for="slms-certificate-layout"><?php esc_html_e( 'Layout preset', 'simple-lms' ); ?></label>
+			<select name="slms_certificate_layout" id="slms-certificate-layout">
+				<option value="classic" <?php selected( $layout, 'classic' ); ?>><?php esc_html_e( 'Classic', 'simple-lms' ); ?></option>
+				<option value="modern" <?php selected( $layout, 'modern' ); ?>><?php esc_html_e( 'Modern', 'simple-lms' ); ?></option>
+			</select>
+			<label for="slms-certificate-orientation"><?php esc_html_e( 'Orientation', 'simple-lms' ); ?></label>
+			<select name="slms_certificate_orientation" id="slms-certificate-orientation">
+				<option value="landscape" <?php selected( $orientation, 'landscape' ); ?>><?php esc_html_e( 'Landscape', 'simple-lms' ); ?></option>
+				<option value="portrait" <?php selected( $orientation, 'portrait' ); ?>><?php esc_html_e( 'Portrait', 'simple-lms' ); ?></option>
+			</select>
+		</p>
+		<p>
+			<label for="slms-certificate-background"><?php esc_html_e( 'Background image attachment ID', 'simple-lms' ); ?></label>
+			<input type="number" min="0" name="slms_certificate_background_id" id="slms-certificate-background" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_background_id', true ) ); ?>" />
+			<label for="slms-certificate-logo"><?php esc_html_e( 'Logo attachment ID', 'simple-lms' ); ?></label>
+			<input type="number" min="0" name="slms_certificate_logo_id" id="slms-certificate-logo" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_logo_id', true ) ); ?>" />
+		</p>
+		<p>
+			<label for="slms-certificate-signature"><?php esc_html_e( 'Signature image attachment ID', 'simple-lms' ); ?></label>
+			<input type="number" min="0" name="slms_certificate_signature_id" id="slms-certificate-signature" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_signature_id', true ) ); ?>" />
+			<label for="slms-certificate-signature-name"><?php esc_html_e( 'Signature name', 'simple-lms' ); ?></label>
+			<input type="text" name="slms_certificate_signature_name" id="slms-certificate-signature-name" value="<?php echo esc_attr( (string) get_post_meta( $post->ID, '_slms_certificate_signature_name', true ) ); ?>" />
+		</p>
+		<p>
+			<label for="slms-certificate-body"><?php esc_html_e( 'Certificate body (HTML)', 'simple-lms' ); ?></label>
+			<textarea name="slms_certificate_body" id="slms-certificate-body" rows="8" class="widefat"><?php echo esc_textarea( $body ); ?></textarea>
+		</p>
+		<p class="description"><?php esc_html_e( 'Merge tags: {student_name}, {student_email}, {course_title}, {completion_date}, {certificate_code}, {site_name}. Leave the body empty to use the built-in layout.', 'simple-lms' ); ?></p>
+		<?php
+	}
+
+	/**
+	 * Persist the certificate template design fields.
+	 *
+	 * @param int      $post_id Certificate template post ID.
+	 * @param \WP_Post $post    Certificate template post.
+	 * @return void
+	 */
+	public static function save_certificate_meta( int $post_id, \WP_Post $post ): void {
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+			return;
+		}
+		if ( ! isset( $_POST['slms_certificate_meta_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['slms_certificate_meta_nonce'] ) ), 'slms_save_certificate_meta' ) ) {
+			return;
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+			return;
+		}
+
+		$enums = array(
+			'slms_certificate_layout'      => array( '_slms_certificate_layout', array( 'classic', 'modern' ), 'classic' ),
+			'slms_certificate_orientation' => array( '_slms_certificate_orientation', array( 'landscape', 'portrait' ), 'landscape' ),
+		);
+		foreach ( $enums as $field => list( $meta_key, $allowed, $fallback ) ) {
+			if ( isset( $_POST[ $field ] ) ) {
+				$value = sanitize_key( wp_unslash( $_POST[ $field ] ) );
+				update_post_meta( $post_id, $meta_key, in_array( $value, $allowed, true ) ? $value : $fallback );
+			}
+		}
+
+		$ids = array(
+			'slms_certificate_background_id' => '_slms_certificate_background_id',
+			'slms_certificate_logo_id'       => '_slms_certificate_logo_id',
+			'slms_certificate_signature_id'  => '_slms_certificate_signature_id',
+		);
+		foreach ( $ids as $field => $meta_key ) {
+			if ( isset( $_POST[ $field ] ) ) {
+				update_post_meta( $post_id, $meta_key, absint( $_POST[ $field ] ) );
+			}
+		}
+
+		if ( isset( $_POST['slms_certificate_signature_name'] ) ) {
+			update_post_meta( $post_id, '_slms_certificate_signature_name', sanitize_text_field( wp_unslash( $_POST['slms_certificate_signature_name'] ) ) );
+		}
+		if ( isset( $_POST['slms_certificate_body'] ) ) {
+			update_post_meta( $post_id, '_slms_certificate_body', wp_kses_post( wp_unslash( $_POST['slms_certificate_body'] ) ) );
+		}
+	}
+
+	/**
+	 * List published posts of an internal type for admin selectors.
+	 *
+	 * @param string $post_type Post type.
+	 * @return \WP_Post[]
+	 */
+	private static function published_posts( string $post_type ): array {
+		return get_posts(
+			array(
+				'post_type'      => $post_type,
+				'post_status'    => 'publish',
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+	}
+
+	/**
+	 * Register one protected post meta field.
+	 *
+	 * @param string $post_type    Post type.
+	 * @param string $key          Meta key.
+	 * @param string $type         REST schema type.
+	 * @param bool   $show_in_rest Whether the field is exposed through core REST meta.
+	 * @param mixed  $sanitize     Optional custom sanitize callback.
+	 * @return void
+	 */
+	private static function register_meta( string $post_type, string $key, string $type, bool $show_in_rest = true, mixed $sanitize = null ): void {
+		$sanitize_callback = $sanitize ?? match ( $type ) {
+			'array'   => array( __CLASS__, 'sanitize_ids' ),
+			'integer' => 'absint',
+			'boolean' => 'rest_sanitize_boolean',
+			default   => null,
+		};
 		register_post_meta(
 			$post_type,
 			$key,
 			array(
 				'type'              => $type,
 				'single'            => true,
-				'show_in_rest'      => true,
-				'sanitize_callback' => 'array' === $type ? array( __CLASS__, 'sanitize_ids' ) : ( 'integer' === $type ? 'absint' : null ),
+				'show_in_rest'      => $show_in_rest,
+				'sanitize_callback' => $sanitize_callback,
 				'auth_callback'     => static fn(): bool => current_user_can( 'edit_posts' ),
 			)
 		);

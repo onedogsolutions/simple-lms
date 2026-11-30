@@ -62,20 +62,26 @@ final class Providers {
 	/**
 	 * Resolve the certificate download URL for a verified course.
 	 *
+	 * Dual-read: an issued native certificate always wins (even when the
+	 * active engine is Gravity PDF), and historical Gravity PDF certificates
+	 * remain resolvable under the native engine, so migrating learners never
+	 * lose earned credentials.
+	 *
 	 * @param int $course_id Course post ID.
 	 * @param int $user_id   User ID.
 	 * @return string
 	 */
 	public static function certificate_url( int $course_id, int $user_id = 0 ): string {
-		if ( 'native_certificate' === self::certificate_provider() ) {
-			/**
-			 * Filters the native certificate download URL.
-			 *
-			 * @param string $url       Certificate URL. Empty until the native module registers it.
-			 * @param int    $course_id Course post ID.
-			 * @param int    $user_id   User ID.
-			 */
-			return (string) apply_filters( 'simple_lms_native_certificate_url', '', $course_id, $user_id );
+		/**
+		 * Filters the native certificate download URL.
+		 *
+		 * @param string $url       Certificate URL. Empty when no native record exists.
+		 * @param int    $course_id Course post ID.
+		 * @param int    $user_id   User ID.
+		 */
+		$url = (string) apply_filters( 'simple_lms_native_certificate_url', '', $course_id, $user_id );
+		if ( '' !== $url ) {
+			return $url;
 		}
 
 		return Progress::certificate_url( $course_id, $user_id );

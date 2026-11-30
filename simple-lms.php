@@ -30,6 +30,9 @@ require_once SIMPLE_LMS_DIR . 'includes/class-relationships.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-access.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-progress.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-providers.php';
+require_once SIMPLE_LMS_DIR . 'includes/class-verification.php';
+require_once SIMPLE_LMS_DIR . 'includes/class-quizzes.php';
+require_once SIMPLE_LMS_DIR . 'includes/class-certificates.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-gravity-forms.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-rest-api.php';
 require_once SIMPLE_LMS_DIR . 'includes/class-shortcodes.php';
@@ -65,6 +68,8 @@ function simple_lms_init(): void {
 	\SimpleLMS\Post_Types::init();
 	\SimpleLMS\Access::init();
 	\SimpleLMS\Gravity_Forms::init();
+	\SimpleLMS\Quizzes::init();
+	\SimpleLMS\Certificates::init();
 	\SimpleLMS\Rest_API::init();
 	\SimpleLMS\Shortcodes::init();
 	\SimpleLMS\Admin::init();

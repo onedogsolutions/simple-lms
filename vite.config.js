@@ -19,6 +19,7 @@ export default defineConfig({
         'lesson-video': resolve(root, 'src/admin/lesson-video.jsx'),
         'player-tracker': resolve(root, 'src/frontend/player-tracker.js'),
         account: resolve(root, 'src/frontend/account.js'),
+        quiz: resolve(root, 'src/frontend/quiz.js'),
       },
       output: {
         entryFileNames: (chunk) =>

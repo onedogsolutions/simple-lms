@@ -243,15 +243,20 @@ final class Progress {
 	}
 
 	/**
-	 * Mark a course verified after a valid Gravity Forms submission.
+	 * Mark a course verified after a valid provider verification.
 	 *
-	 * @param int    $course_id       Course post ID.
-	 * @param int    $entry_id        Gravity Forms entry ID.
-	 * @param int    $user_id         User ID.
-	 * @param string $pdf_config_id   Gravity PDF configuration ID.
+	 * Both the legacy Gravity Forms path and the native quiz engine converge
+	 * here. The stored record and the fired action carry a provider context so
+	 * certificate and account surfaces stay provider-agnostic.
+	 *
+	 * @param int                  $course_id     Course post ID.
+	 * @param int                  $entry_id      Gravity Forms entry ID (0 for native verifications).
+	 * @param int                  $user_id       User ID.
+	 * @param string               $pdf_config_id Gravity PDF configuration ID.
+	 * @param array<string, mixed> $context       Provider context: provider, reference_id.
 	 * @return bool
 	 */
-	public static function mark_course_verified( int $course_id, int $entry_id = 0, int $user_id = 0, string $pdf_config_id = '' ): bool {
+	public static function mark_course_verified( int $course_id, int $entry_id = 0, int $user_id = 0, string $pdf_config_id = '', array $context = array() ): bool {
 		$course_id = absint( $course_id );
 		$user_id   = $user_id > 0 ? $user_id : get_current_user_id();
 
@@ -263,29 +268,51 @@ final class Progress {
 			$pdf_config_id = Gravity_Forms::resolve_pdf_configuration_for_entry( $entry_id );
 		}
 
+		$provider     = sanitize_key( (string) ( $context['provider'] ?? ( $entry_id > 0 ? 'gravity_forms' : 'native_quiz' ) ) );
+		$reference_id = (string) ( $context['reference_id'] ?? ( $entry_id > 0 ? (string) $entry_id : '' ) );
+		$verified_at  = current_time( 'mysql' );
+
 		$meta_key = (string) Settings::get( 'verified_courses_meta', '_slms_verified_courses' );
 		$verified = get_user_meta( $user_id, $meta_key, true );
 		$verified = is_array( $verified ) ? $verified : array();
 
 		$verified[ $course_id ] = array(
-			'entry_id'        => absint( $entry_id ),
-			'form_id'         => absint( Settings::get( 'verification_form_id', 0 ) ),
-			'pdf_config_id'   => $pdf_config_id,
-			'verified_at'     => current_time( 'mysql' ),
+			'entry_id'      => absint( $entry_id ),
+			'form_id'       => absint( Settings::get( 'verification_form_id', 0 ) ),
+			'pdf_config_id' => $pdf_config_id,
+			'verified_at'   => $verified_at,
+			'provider'      => $provider,
+			'reference_id'  => $reference_id,
 		);
 		update_user_meta( $user_id, $meta_key, $verified );
 
 		/**
 		 * Fires after a course verification is recorded, regardless of provider.
 		 *
-		 * Legacy Gravity Forms and the upcoming native quiz module both converge
-		 * here so certificate and account surfaces stay provider-agnostic.
+		 * Legacy Gravity Forms and the native quiz module both converge here so
+		 * certificate and account surfaces stay provider-agnostic. The first
+		 * three arguments keep the legacy signature; the fourth carries the
+		 * unified provider context (provider, timestamp, reference ID, and the
+		 * user/course pair) for provider-aware listeners.
 		 *
-		 * @param int $course_id Course post ID.
-		 * @param int $entry_id  Gravity Forms entry ID (0 for native verifications).
-		 * @param int $user_id   User ID.
+		 * @param int                  $course_id Course post ID.
+		 * @param int                  $entry_id  Gravity Forms entry ID (0 for native verifications).
+		 * @param int                  $user_id   User ID.
+		 * @param array<string, mixed> $context   Provider, reference_id, verified_at, user_id, course_id.
 		 */
-		do_action( 'simple_lms_course_verified', $course_id, $entry_id, $user_id );
+		do_action(
+			'simple_lms_course_verified',
+			$course_id,
+			$entry_id,
+			$user_id,
+			array(
+				'provider'     => $provider,
+				'reference_id' => $reference_id,
+				'verified_at'  => $verified_at,
+				'user_id'      => $user_id,
+				'course_id'    => $course_id,
+			)
+		);
 
 		return true;
 	}

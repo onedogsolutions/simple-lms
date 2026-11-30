@@ -26,6 +26,8 @@ final class Shortcodes {
 		add_shortcode( 'simple_lms_courses', array( self::class, 'courses' ) );
 		add_shortcode( 'simple_lms_account', array( self::class, 'account' ) );
 		add_shortcode( 'simple_lms_certificates', array( self::class, 'certificates' ) );
+		add_shortcode( 'simple_lms_quiz', array( self::class, 'quiz' ) );
+		add_shortcode( 'simple_lms_verify_certificate', array( self::class, 'verify_certificate' ) );
 	}
 
 	/**
@@ -111,7 +113,10 @@ final class Shortcodes {
 	}
 
 	/**
-	 * Render the current student's verified certificates.
+	 * Render the current student's earned certificates.
+	 *
+	 * Dual-read ledger: native issuance records and historical Gravity PDF
+	 * verifications are aggregated so migrating learners keep every credential.
 	 *
 	 * @return string
 	 */
@@ -120,22 +125,37 @@ final class Shortcodes {
 			return '<p>' . esc_html__( 'Sign in to view your certificates.', 'simple-lms' ) . '</p>';
 		}
 
-		$verified = Progress::verified_courses();
-		if ( empty( $verified ) ) {
+		$verified   = Progress::verified_courses();
+		$native     = Certificates::records();
+		$course_ids = array_values( array_unique( array_merge( array_keys( $verified ), array_keys( $native ) ) ) );
+		if ( empty( $course_ids ) ) {
 			return '<p>' . esc_html__( 'No earned certificates yet.', 'simple-lms' ) . '</p>';
 		}
 
 		$output = '<ul class="simple-lms-certificates">';
-		foreach ( $verified as $course_id => $record ) {
+		foreach ( $course_ids as $course_id ) {
 			$course_id = absint( $course_id );
-			$course    = get_post( $course_id );
-			if ( ! $course || Post_Types::COURSE !== $course->post_type || 'publish' !== $course->post_status ) {
-				continue;
+			$record    = $native[ $course_id ] ?? null;
+
+			if ( is_array( $record ) ) {
+				// Frozen snapshot: historical certificates survive course edits.
+				$title = (string) ( $record['course_title'] ?? '' );
+				$date  = (string) ( $record['issued_at'] ?? '' );
+			} else {
+				$course = get_post( $course_id );
+				if ( ! $course || Post_Types::COURSE !== $course->post_type || 'publish' !== $course->post_status ) {
+					continue;
+				}
+				$title = get_the_title( $course_id );
+				$date  = (string) ( $verified[ $course_id ]['verified_at'] ?? '' );
 			}
 
-			$url = Providers::certificate_url( $course_id );
+			$url     = Providers::certificate_url( $course_id );
 			$output .= '<li>';
-			$output .= '<span>' . esc_html( get_the_title( $course_id ) ) . '</span>';
+			$output .= '<span>' . esc_html( $title ) . '</span>';
+			if ( '' !== $date ) {
+				$output .= ' <time datetime="' . esc_attr( $date ) . '">' . esc_html( self::format_date( $date ) ) . '</time>';
+			}
 			if ( '' !== $url ) {
 				$output .= ' <a href="' . esc_url( $url ) . '">' . esc_html__( 'Download PDF', 'simple-lms' ) . '</a>';
 			}
@@ -143,6 +163,85 @@ final class Shortcodes {
 		}
 
 		return $output . '</ul>';
+	}
+
+	/**
+	 * Render a quiz runner for custom layouts.
+	 *
+	 * @param array<string, mixed> $atts Shortcode attributes.
+	 * @return string
+	 */
+	public static function quiz( array $atts = array() ): string {
+		$atts = shortcode_atts(
+			array(
+				'id'        => 0,
+				'course_id' => 0,
+			),
+			$atts,
+			'simple_lms_quiz'
+		);
+
+		$quiz_id   = absint( $atts['id'] );
+		$course_id = absint( $atts['course_id'] );
+		if ( $quiz_id < 1 && $course_id > 0 ) {
+			$quiz_id = Quizzes::quiz_for_course( $course_id );
+		}
+		if ( $quiz_id < 1 ) {
+			return '';
+		}
+
+		return Quizzes::render_quiz( $quiz_id, $course_id );
+	}
+
+	/**
+	 * Public certificate verification by code.
+	 *
+	 * Only the learner name, course title, and issue date are exposed; private
+	 * user data such as email addresses never appears in the result.
+	 *
+	 * @return string
+	 */
+	public static function verify_certificate(): string {
+		$code = isset( $_GET['certificate_code'] ) ? sanitize_text_field( wp_unslash( $_GET['certificate_code'] ) ) : '';
+
+		$output  = '<div class="simple-lms-verify-certificate">';
+		$output .= '<form method="get" class="simple-lms-verify-certificate__form">';
+		$output .= '<label for="slms-certificate-code">' . esc_html__( 'Certificate code', 'simple-lms' ) . '</label> ';
+		$output .= '<input type="text" id="slms-certificate-code" name="certificate_code" value="' . esc_attr( $code ) . '" required /> ';
+		$output .= '<button type="submit">' . esc_html__( 'Verify', 'simple-lms' ) . '</button>';
+		$output .= '</form>';
+
+		if ( '' !== $code ) {
+			$found = Certificates::find_by_code( $code );
+			if ( null === $found ) {
+				$output .= '<p role="status" class="simple-lms-verify-certificate__result simple-lms-verify-certificate__result--invalid">' . esc_html__( 'No certificate matches that code.', 'simple-lms' ) . '</p>';
+			} else {
+				$record  = $found['record'];
+				$output .= '<div role="status" class="simple-lms-verify-certificate__result simple-lms-verify-certificate__result--valid">';
+				$output .= '<p>' . esc_html__( 'This certificate is valid.', 'simple-lms' ) . '</p>';
+				$output .= '<dl>';
+				$output .= '<dt>' . esc_html__( 'Student', 'simple-lms' ) . '</dt><dd>' . esc_html( (string) ( $record['student_name'] ?? '' ) ) . '</dd>';
+				$output .= '<dt>' . esc_html__( 'Course', 'simple-lms' ) . '</dt><dd>' . esc_html( (string) ( $record['course_title'] ?? '' ) ) . '</dd>';
+				$output .= '<dt>' . esc_html__( 'Issued', 'simple-lms' ) . '</dt><dd>' . esc_html( self::format_date( (string) ( $record['issued_at'] ?? '' ) ) ) . '</dd>';
+				$output .= '</dl></div>';
+			}
+		}
+
+		return $output . '</div>';
+	}
+
+	/**
+	 * Format a stored MySQL timestamp for display.
+	 *
+	 * @param string $mysql_timestamp Timestamp.
+	 * @return string
+	 */
+	private static function format_date( string $mysql_timestamp ): string {
+		$timestamp = strtotime( $mysql_timestamp );
+		if ( false === $timestamp ) {
+			return $mysql_timestamp;
+		}
+		return date_i18n( (string) get_option( 'date_format', 'F j, Y' ), $timestamp );
 	}
 
 	/**

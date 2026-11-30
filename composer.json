@@ -1,0 +1,42 @@
+{
+  "name": "simple-lms/simple-lms",
+  "description": "Native WordPress LMS with Presto Player, native quizzes, and native certificates.",
+  "type": "wordpress-plugin",
+  "license": "GPL-2.0-or-later",
+  "require": {
+    "php": ">=8.2",
+    "dompdf/dompdf": "^3.1"
+  },
+  "require-dev": {
+    "brianhenryie/strauss": "*"
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  },
+  "scripts": {
+    "prefix": [
+      "strauss",
+      "php bin/patch-scoped-vendor.php"
+    ],
+    "post-install-cmd": [
+      "@prefix"
+    ],
+    "post-update-cmd": [
+      "@prefix"
+    ]
+  },
+  "extra": {
+    "strauss": {
+      "target_directory": "vendor-prefixed",
+      "namespace_prefix": "SimpleLMS\\Vendor\\",
+      "classmap_prefix": "SimpleLMS_Vendor_",
+      "constant_prefix": "SLMS_V_",
+      "packages": [
+        "dompdf/dompdf"
+      ],
+      "delete_vendor_packages": false,
+      "delete_vendor_files": false
+    }
+  }
+}

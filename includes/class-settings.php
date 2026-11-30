@@ -58,6 +58,8 @@ final class Settings {
 			'certificate_provider'                => 'gravity_pdf',
 			'enable_native_quizzes'               => false,
 			'enable_native_certificates'          => false,
+			'default_certificate_template_id'     => 0,
+			'certificate_pdf_enabled'             => true,
 			'presto_video_placement'              => 'above',
 			'presto_auto_complete'                => true,
 			'enable_legacy_cpt_override'          => false,
@@ -89,7 +91,7 @@ final class Settings {
 	 * @return array<string, mixed>
 	 */
 	private static function normalize( array $settings ): array {
-		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'presto_auto_complete', 'enable_legacy_cpt_override' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override' );
 		foreach ( $booleans as $key ) {
 			$settings[ $key ] = rest_sanitize_boolean( $settings[ $key ] ?? false );
 		}
@@ -173,14 +175,14 @@ final class Settings {
 			}
 		}
 
-		$ids = array( 'verification_page_id', 'verification_form_id', 'pdf_template_id', 'account_page_id' );
+		$ids = array( 'verification_page_id', 'verification_form_id', 'pdf_template_id', 'account_page_id', 'default_certificate_template_id' );
 		foreach ( $ids as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
 				$clean[ $key ] = absint( $input[ $key ] );
 			}
 		}
 
-		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'presto_auto_complete', 'enable_legacy_cpt_override' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override' );
 		foreach ( $booleans as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
 				$clean[ $key ] = rest_sanitize_boolean( $input[ $key ] );
@@ -244,10 +246,11 @@ final class Settings {
 			default               => false,
 		};
 
+		$gravity_required = 'gravity_forms' === $settings['verification_provider'];
+
 		return $access_ok
 			&& post_type_exists( (string) $settings['course_post_type'] )
 			&& post_type_exists( (string) $settings['lesson_post_type'] )
-			&& absint( $settings['verification_form_id'] ) > 0
-			&& '' !== $settings['course_field_id'];
+			&& ( ! $gravity_required || ( absint( $settings['verification_form_id'] ) > 0 && '' !== $settings['course_field_id'] ) );
 	}
 }

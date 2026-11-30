@@ -1,13 +1,13 @@
 # SimpleLMS
 
-SimpleLMS is a WordPress-native LMS with separate course and lesson post types, ordered many-to-many curricula, native enrollment, Presto Player completion tracking, Gravity Forms verification, Gravity PDF certificates, and a student account area. It does not require Pods.
+SimpleLMS is a WordPress-native LMS with separate course and lesson post types, ordered many-to-many curricula, native enrollment, Presto Player completion tracking, native quizzes and certificates behind toggleable provider adapters (with legacy Gravity Forms / Gravity PDF support), and a student account area. It does not require Pods.
 
 ## Requirements
 
 - WordPress 6.5+
 - PHP 8.2+
 - Presto Player for video completion tracking
-- Gravity Forms and Gravity PDF for verification and certificates
+- Gravity Forms and Gravity PDF only when the legacy verification/certificate providers are selected
 - WooCommerce or Paid Memberships Pro only when selected for access control
 
 ## Native data model
@@ -19,6 +19,9 @@ SimpleLMS is a WordPress-native LMS with separate course and lesson post types, 
 - `_slms_enrolled_courses` stores native user enrollment as an array of course IDs.
 - A canonical lesson can belong to multiple courses without duplicating its post or video.
 - Lesson URLs carry `?course_id={id}` so completion and next-step navigation stay in the active course.
+- `slms_quiz` stores verification quizzes; `_slms_quiz_id` on a course binds its quiz (reverse lookup `_slms_quiz_course_id` stays synchronized).
+- `slms_certificate` stores certificate templates; `_slms_certificate_id` on a course binds its template with a site-default fallback.
+- Quiz attempts are append-only audit records in `_slms_quiz_attempts` user meta; issued certificates live in `_slms_certificates` user meta with a public code index in the `simple_lms_certificate_codes` option.
 
 Plugin activation flushes rewrite rules after registering the native post types.
 
@@ -27,10 +30,13 @@ Plugin activation flushes rewrite rules after registering the native post types.
 ```sh
 npm install
 npm run build
+composer install   # installs Dompdf and builds the scoped vendor-prefixed/ bundle
 php tests/run.php
 ```
 
 The build writes the React admin bundle and vanilla frontend scripts to `build/`. Admin Tailwind CSS is injected into a shadow root, so Tailwind preflight and utilities do not affect WordPress core admin. Frontend scripts use native ES2022+ APIs and have no jQuery dependency.
+
+Dompdf is scoped under `SimpleLMS\Vendor\` with Strauss (`composer prefix`) so it never collides with Gravity PDF or other PDF plugins. The committed `vendor-prefixed/` directory ships with the plugin; `bin/patch-scoped-vendor.php` fixes two dynamic class-name patterns in php-font-lib that Strauss cannot rewrite. When the PDF engine is disabled or unavailable, certificates fall back to an HTML print preview.
 
 ## Configuration
 
@@ -45,18 +51,25 @@ After activation, open **SimpleLMS → Settings**. Defaults use:
 
 Settings are stored in the `simple_lms_settings` option. WooCommerce product meta `_slms_course_id` and PMPro level meta `_slms_course_ids` remain supported as optional access adapters.
 
+Provider switches (General tab): `verification_provider` (`gravity_forms` | `native_quiz`) and `certificate_provider` (`gravity_pdf` | `native_certificate`). Native providers stay dark until `enable_native_quizzes` / `enable_native_certificates` are enabled. `default_certificate_template_id` sets the site-wide certificate fallback and `certificate_pdf_enabled` toggles PDF generation (HTML fallback when off).
+
 Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`; reconcile that difference before rollout. See [STATE.md](STATE.md) for verified identifiers and approval gates.
 
 ## Architecture
 
-- `includes/class-post-types.php` registers native CPTs, taxonomy, meta, admin columns, and activation rewrite flushing.
+- `includes/class-post-types.php` registers native CPTs (courses, lessons, quizzes, certificate templates), taxonomy, meta, admin columns, binding meta boxes, and activation rewrite flushing.
 - `includes/class-relationships.php` stores ordered curricula and synchronized reverse lookups.
 - `includes/class-access.php` resolves native, WooCommerce, PMPro, or logged-in access.
 - `includes/class-progress.php` stores canonical completion and resolves course-context navigation.
-- `includes/class-gravity-forms.php` pre-populates and validates verification, maps course URLs, and resolves conditional PDF configurations.
-- `includes/class-rest-api.php` exposes completion, curriculum, and settings endpoints.
-- `includes/class-shortcodes.php` renders course, account, and certificate views.
+- `includes/class-providers.php` routes verification/certificate URLs between legacy and native engines (dual-read certificate resolution).
+- `includes/class-verification.php` is the verification facade; both providers converge on the unified `simple_lms_course_verified` contract.
+- `includes/class-quizzes.php` stores quiz configuration, grades submissions server-side, and keeps the immutable attempt audit log.
+- `includes/class-certificates.php` issues idempotent certificate records with frozen snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
+- `includes/class-gravity-forms.php` pre-populates and validates legacy verification, maps course URLs, and resolves conditional PDF configurations.
+- `includes/class-rest-api.php` exposes completion, curriculum, settings, quiz, and certificate endpoints.
+- `includes/class-shortcodes.php` renders course, account, certificate, quiz, and public verification views.
 - `src/admin/CurriculumBuilder.jsx` provides search, attachment, removal, and ordering controls.
+- `src/admin/QuizBuilder.jsx` provides question CRUD, type selection, correct-answer marking, reorder, and course assignment.
 
 ## REST API
 
@@ -66,8 +79,14 @@ Namespace: `/wp-json/simple-lms/v1/`
 - `GET /courses` — lists courses for the Curriculum Builder.
 - `GET /lessons` — searches canonical lessons for the Curriculum Builder.
 - `POST /courses/{id}/lessons` — saves an ordered curriculum.
+- `GET /videos` — searches the Presto Player Media Hub for the lesson video picker.
 - `GET /settings` — returns settings and system status for administrators.
-- `POST /settings` — validates and saves administrator settings.
+- `POST /settings` — validates and saves administrator settings (partial merge).
+- `GET /quizzes` — lists quizzes for the admin Quiz Builder.
+- `GET /quizzes/{id}` — learner payload with correct-answer keys stripped; `?context=edit` returns the full editor payload for admins.
+- `POST /quizzes/{id}` — creates (`id=0`) or updates quiz settings and questions (admin).
+- `POST /quizzes/{id}/submit` — validates enrollment and lesson prerequisites, grades server-side, logs the attempt, and returns score/pass/certificate URL.
+- `GET /certificates/{code}/download` — streams the certificate PDF (or HTML fallback) after an ownership or `manage_options` check.
 
 Cookie-authenticated requests use the standard `X-WP-Nonce` header.
 
@@ -77,10 +96,12 @@ Actions:
 
 - `simple_lms_lesson_completed`
 - `simple_lms_course_completed`
-- `simple_lms_course_verified`
+- `simple_lms_course_verified` — legacy `(course_id, entry_id, user_id)` arguments plus a fourth provider-context array (`provider`, `reference_id`, `verified_at`, `user_id`, `course_id`)
 - `simple_lms_course_lessons_updated`
 - `simple_lms_user_enrolled`
 - `simple_lms_user_unenrolled`
+- `simple_lms_quiz_attempt_submitted`
+- `simple_lms_certificate_issued`
 
 Filters:
 
@@ -88,6 +109,8 @@ Filters:
 - `simple_lms_user_can_access_course` (compatibility alias)
 - `simple_lms_course_lesson_ids`
 - `simple_lms_accessible_course_ids`
+- `simple_lms_native_verification_url`
+- `simple_lms_native_certificate_url`
 
 The global helper `simple_lms_user_has_course_access( $user_id, $course_id )` wraps the configured access resolver.
 
@@ -95,7 +118,9 @@ The global helper `simple_lms_user_has_course_access( $user_id, $course_id )` wr
 
 - `[simple_lms_courses]` — course catalog and progress-aware calls to action.
 - `[simple_lms_account]` — User Profile, Purchase History, and Certificates Earned tabs.
-- `[simple_lms_certificates]` — the current student's verified certificates.
+- `[simple_lms_certificates]` — the current student's earned certificates, aggregating native issuances and historical Gravity PDF records.
+- `[simple_lms_quiz id="…"]` (or `course_id="…"`) — the native quiz runner for custom layouts; it also auto-places on single course pages when the native provider is active.
+- `[simple_lms_verify_certificate]` — public certificate lookup by code (name, course, and issue date only).
 
 Existing Beaver Builder account tabs can be retained by placing `[simple_lms_certificates]` in the certificate panel. Replace the full tab set with `[simple_lms_account]` only when a layout migration is approved.
 

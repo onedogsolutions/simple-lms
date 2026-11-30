@@ -53,5 +53,5 @@ wp-config.php
 /dist/
 /vendor/
 
-# Local Novamira staging test output
-/.novamira-staging-*.json
+# Local Novamira staging operational scripts and test output (never publish)
+/.novamira-*

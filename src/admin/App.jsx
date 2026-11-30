@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import CurriculumBuilder from './CurriculumBuilder.jsx';
+import QuizBuilder from './QuizBuilder.jsx';
 
 const TABS = ['general', 'integrations', 'advanced'];
 
 const TAB_FIELDS = {
   general: [
     'account_page_id', 'access_method', 'verification_provider', 'certificate_provider',
-    'enable_native_quizzes', 'enable_native_certificates',
+    'enable_native_quizzes', 'enable_native_certificates', 'default_certificate_template_id',
   ],
   integrations: [
     'presto_video_placement', 'presto_auto_complete', 'tracking_enabled',
-    'verification_page_id', 'verification_form_id', 'pdf_template_id',
+    'verification_page_id', 'verification_form_id', 'pdf_template_id', 'certificate_pdf_enabled',
   ],
   advanced: [
     'enable_legacy_cpt_override', 'course_post_type', 'lesson_post_type',
@@ -199,7 +200,7 @@ function SystemStatus({ system }) {
 
 function tabFromHash() {
   const hash = window.location.hash.replace('#', '');
-  if (hash === 'curriculum') return 'curriculum';
+  if (hash === 'curriculum' || hash === 'quizzes') return hash;
   return TABS.includes(hash) ? hash : 'general';
 }
 
@@ -311,8 +312,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => switchTab('general')}
-            aria-pressed={activeTab !== 'curriculum'}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab !== 'curriculum' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+            aria-pressed={activeTab !== 'curriculum' && activeTab !== 'quizzes'}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab !== 'curriculum' && activeTab !== 'quizzes' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             Settings
           </button>
@@ -323,6 +324,14 @@ export default function App() {
             className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'curriculum' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             Curriculum Builder
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('quizzes')}
+            aria-pressed={activeTab === 'quizzes'}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'quizzes' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+          >
+            Quiz Builder
           </button>
         </div>
       </header>
@@ -335,6 +344,8 @@ export default function App() {
 
       {activeTab === 'curriculum' ? (
         <CurriculumBuilder />
+      ) : activeTab === 'quizzes' ? (
+        <QuizBuilder />
       ) : formState ? (
         <form onSubmit={saveSettings} className="space-y-6">
           <nav className="flex gap-2 rounded-xl bg-white p-1 shadow-sm ring-1 ring-slate-200" aria-label="Settings sections">
@@ -376,23 +387,23 @@ export default function App() {
                       ]}
                     />
                   </Field>
-                  <Field label="Course Verification Mode" hint="Native quizzes arrive in a future release.">
+                  <Field label="Course Verification Mode" hint="Native quizzes grade server-side and log every attempt.">
                     <SelectInput
                       value={formState.verification_provider}
                       onChange={(value) => updateField('verification_provider', value)}
                       options={[
                         { value: 'gravity_forms', label: 'Gravity Forms (legacy)' },
-                        { value: 'native_quiz', label: 'Native Quiz (coming soon)', disabled: !formState.enable_native_quizzes },
+                        { value: 'native_quiz', label: 'Native Quiz', disabled: !formState.enable_native_quizzes },
                       ]}
                     />
                   </Field>
-                  <Field label="Certificate Engine" hint="Native certificates arrive in a future release.">
+                  <Field label="Certificate Engine" hint="Native certificates issue idempotent records with frozen snapshots.">
                     <SelectInput
                       value={formState.certificate_provider}
                       onChange={(value) => updateField('certificate_provider', value)}
                       options={[
                         { value: 'gravity_pdf', label: 'Gravity PDF (legacy)' },
-                        { value: 'native_certificate', label: 'Native Certificate (coming soon)', disabled: !formState.enable_native_certificates },
+                        { value: 'native_certificate', label: 'Native Certificate', disabled: !formState.enable_native_certificates },
                       ]}
                     />
                   </Field>
@@ -400,17 +411,28 @@ export default function App() {
                 <div className="grid gap-4 md:grid-cols-2">
                   <Toggle
                     label="Enable native quizzes"
-                    hint="Keeps the in-progress native quiz module dark until it is ready."
+                    hint="Allows the Native Quiz verification provider and the quiz runner on courses."
                     checked={formState.enable_native_quizzes}
                     onChange={(value) => updateField('enable_native_quizzes', value)}
                   />
                   <Toggle
                     label="Enable native certificates"
-                    hint="Keeps the in-progress native certificate module dark until it is ready."
+                    hint="Allows the Native Certificate engine; historical Gravity PDF certificates stay visible."
                     checked={formState.enable_native_certificates}
                     onChange={(value) => updateField('enable_native_certificates', value)}
                   />
                 </div>
+                {formState.enable_native_certificates && (
+                  <Field label="Default Certificate Template" hint="Fallback template when a course has no assigned certificate template.">
+                    <SearchSelect
+                      value={formState.default_certificate_template_id}
+                      options={meta?.certificate_templates || []}
+                      onChange={(value) => updateField('default_certificate_template_id', value)}
+                      placeholder="Built-in layout"
+                      allowManual
+                    />
+                  </Field>
+                )}
               </Card>
             </div>
           )}
@@ -497,6 +519,13 @@ export default function App() {
                   <p className="text-sm text-slate-500">Legacy Gravity integrations are not active. The fields below stay available for sites that still use them.</p>
                 </Card>
               )}
+
+              <Toggle
+                label="Native certificate PDF generation"
+                hint="When disabled or unavailable, native certificates fall back to an HTML print preview."
+                checked={formState.certificate_pdf_enabled}
+                onChange={(value) => updateField('certificate_pdf_enabled', value)}
+              />
 
               <Card title="WooCommerce / PMPro">
                 <div className="grid gap-4 md:grid-cols-2">

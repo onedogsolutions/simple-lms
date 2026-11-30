@@ -72,15 +72,21 @@ namespace {
 	$GLOBALS['slms_assertions']  = 0;
 
 	function add_action( string $hook, mixed $callback, int $priority = 10, int $accepted_args = 1 ): void {
-		$GLOBALS['slms_actions'][ $hook ][] = $callback;
+		$GLOBALS['slms_actions'][ $hook ][] = array( $callback, $accepted_args );
 	}
 	function add_filter( string $hook, mixed $callback, int $priority = 10, int $accepted_args = 1 ): void {
-		$GLOBALS['slms_filters'][ $hook ][] = $callback;
+		$GLOBALS['slms_filters'][ $hook ][] = array( $callback, $accepted_args );
 	}
 	function do_action( string $hook, mixed ...$args ): void {
 		$GLOBALS['slms_actions_run'][] = array( $hook, $args );
+		foreach ( $GLOBALS['slms_actions'][ $hook ] ?? array() as list( $callback, $accepted_args ) ) {
+			$callback( ...array_slice( $args, 0, $accepted_args ) );
+		}
 	}
 	function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed {
+		foreach ( $GLOBALS['slms_filters'][ $hook ] ?? array() as list( $callback, $accepted_args ) ) {
+			$value = $callback( ...array_slice( array( $value, ...$args ), 0, $accepted_args ) );
+		}
 		return $value;
 	}
 	function absint( mixed $value ): int {
@@ -91,6 +97,12 @@ namespace {
 	}
 	function sanitize_text_field( string $value ): string {
 		return trim( strip_tags( $value ) );
+	}
+	function sanitize_textarea_field( string $value ): string {
+		return trim( strip_tags( $value ) );
+	}
+	function wp_unslash( mixed $value ): mixed {
+		return $value;
 	}
 	function rest_sanitize_boolean( mixed $value ): bool {
 		return in_array( $value, array( true, 1, '1', 'true', 'yes' ), true );
@@ -104,11 +116,26 @@ namespace {
 	function esc_html_e( string $text, string $domain = '' ): void {
 		echo esc_html( $text );
 	}
+	function esc_html__( string $text, string $domain = '' ): string {
+		return esc_html( $text );
+	}
+	function esc_attr__( string $text, string $domain = '' ): string {
+		return esc_html( $text );
+	}
 	function esc_attr_e( string $text, string $domain = '' ): void {
 		echo esc_html( $text );
 	}
 	function esc_url( string $url ): string {
 		return $url;
+	}
+	function esc_attr( string $text ): string {
+		return htmlspecialchars( $text, ENT_QUOTES, 'UTF-8' );
+	}
+	function esc_textarea( string $text ): string {
+		return htmlspecialchars( $text, ENT_QUOTES, 'UTF-8' );
+	}
+	function selected( mixed $selected, mixed $current = true ): void {
+		echo (string) $selected === (string) $current ? ' selected="selected"' : '';
 	}
 	function esc_url_raw( string $url ): string {
 		return $url;
@@ -131,7 +158,20 @@ namespace {
 			: false;
 	}
 	function get_userdata( int $user_id ): \stdClass|false {
-		return $user_id > 0 ? (object) array( 'ID' => $user_id ) : false;
+		if ( $user_id < 1 ) {
+			return false;
+		}
+		$fixture = $GLOBALS['slms_users'][ $user_id ] ?? array();
+		return (object) array_merge(
+			array(
+				'ID'           => $user_id,
+				'first_name'   => '',
+				'last_name'    => '',
+				'display_name' => 'User ' . $user_id,
+				'user_email'   => 'user' . $user_id . '@example.test',
+			),
+			$fixture
+		);
 	}
 	function is_user_logged_in(): bool {
 		return get_current_user_id() > 0;
@@ -208,6 +248,65 @@ namespace {
 		$GLOBALS['slms_post_meta'][ $id ][ $key ] = $value;
 		return true;
 	}
+	function delete_post_meta( int $id, string $key ): bool {
+		unset( $GLOBALS['slms_post_meta'][ $id ][ $key ] );
+		return true;
+	}
+	function wp_insert_post( array $args, bool $wp_error = false ): int|WP_Error {
+		$id = $GLOBALS['slms_posts'] ? max( array_keys( $GLOBALS['slms_posts'] ) ) + 1 : 1;
+		$GLOBALS['slms_posts'][ $id ] = new WP_Post( $id, (string) ( $args['post_type'] ?? 'post' ), (string) ( $args['post_status'] ?? 'publish' ), 0, (string) ( $args['post_title'] ?? '' ) );
+		return $id;
+	}
+	function wp_update_post( array $args ): int {
+		$id = absint( $args['ID'] ?? 0 );
+		if ( isset( $GLOBALS['slms_posts'][ $id ], $args['post_title'] ) ) {
+			$GLOBALS['slms_posts'][ $id ]->post_title = (string) $args['post_title'];
+		}
+		return $id;
+	}
+	function wp_generate_uuid4(): string {
+		$bytes = random_bytes( 16 );
+		$bytes[6] = chr( ( ord( $bytes[6] ) & 0x0f ) | 0x40 );
+		$bytes[8] = chr( ( ord( $bytes[8] ) & 0x3f ) | 0x80 );
+		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $bytes ), 4 ) );
+	}
+	function date_i18n( string $format, int $timestamp ): string {
+		return date( $format, $timestamp );
+	}
+	function wp_get_attachment_url( int $attachment_id ): string|false {
+		return $attachment_id > 0 ? 'https://example.test/uploads/attachment-' . $attachment_id . '.png' : false;
+	}
+	function shortcode_atts( array $defaults, array $atts, string $shortcode = '' ): array {
+		return array_merge( $defaults, array_intersect_key( (array) $atts, $defaults ) );
+	}
+	function add_shortcode( string $tag, callable $callback ): void {
+		$GLOBALS['slms_shortcodes'][ $tag ] = $callback;
+	}
+	function wp_register_script( string $handle, string $src, array $deps = array(), string $ver = '', bool $footer = false ): void {
+		$GLOBALS['slms_scripts'][ $handle ] = 'registered';
+	}
+	function wp_enqueue_script( string $handle, string $src = '', array $deps = array(), string $ver = '', bool $footer = false ): void {
+		$GLOBALS['slms_scripts'][ $handle ] = 'enqueued';
+	}
+	function wp_register_style( string $handle, string $src, array $deps = array(), string $ver = '' ): void {
+		$GLOBALS['slms_styles'][ $handle ] = 'registered';
+	}
+	function wp_enqueue_style( string $handle, string $src = '', array $deps = array(), string $ver = '' ): void {
+		$GLOBALS['slms_styles'][ $handle ] = 'enqueued';
+	}
+	function wp_localize_script( string $handle, string $name, array $data ): bool {
+		$GLOBALS['slms_localized'][ $handle ] = array( $name, $data );
+		return true;
+	}
+	function wp_script_is( string $handle, string $list = 'enqueued' ): bool {
+		$status = $GLOBALS['slms_scripts'][ $handle ] ?? '';
+		return 'registered' === $list ? '' !== $status : 'enqueued' === $status;
+	}
+	function status_header( int $code ): void {
+		$GLOBALS['slms_status_header'] = $code;
+	}
+	function nocache_headers(): void {
+	}
 	function clean_post_cache( int $id ): void {
 		++$GLOBALS['slms_query_count'];
 	}
@@ -280,13 +379,13 @@ namespace {
 		return rtrim( $value, '/' );
 	}
 	function is_singular( string $type ): bool {
-		return false;
+		return ( $GLOBALS['slms_singular'] ?? '' ) === $type;
 	}
 	function is_page( int $id ): bool {
 		return false;
 	}
 	function get_queried_object_id(): int {
-		return 0;
+		return (int) ( $GLOBALS['slms_queried_id'] ?? 0 );
 	}
 	function do_shortcode( string $content ): string {
 		return $content;
@@ -304,17 +403,25 @@ namespace {
 	require_once dirname( __DIR__ ) . '/includes/class-access.php';
 	require_once dirname( __DIR__ ) . '/includes/class-progress.php';
 	require_once dirname( __DIR__ ) . '/includes/class-providers.php';
+	require_once dirname( __DIR__ ) . '/includes/class-verification.php';
+	require_once dirname( __DIR__ ) . '/includes/class-quizzes.php';
+	require_once dirname( __DIR__ ) . '/includes/class-certificates.php';
 	require_once dirname( __DIR__ ) . '/includes/class-gravity-forms.php';
 	require_once dirname( __DIR__ ) . '/includes/class-rest-api.php';
+	require_once dirname( __DIR__ ) . '/includes/class-shortcodes.php';
 	require_once dirname( __DIR__ ) . '/includes/class-admin.php';
 
 	use SimpleLMS\Access;
+	use SimpleLMS\Certificates;
 	use SimpleLMS\Post_Types;
 	use SimpleLMS\Progress;
 	use SimpleLMS\Providers;
+	use SimpleLMS\Quizzes;
 	use SimpleLMS\Relationships;
 	use SimpleLMS\Rest_API;
 	use SimpleLMS\Settings;
+	use SimpleLMS\Shortcodes;
+	use SimpleLMS\Verification;
 
 	function check( bool $condition, string $message ): void {
 		++$GLOBALS['slms_assertions'];
@@ -560,6 +667,198 @@ namespace {
 	check( str_contains( $admin_page_html, 'window.simpleLMSAdmin' ), 'Settings page should print the module configuration inline.' );
 	check( str_contains( $admin_page_html, 'simple-lms-admin-root' ), 'Settings page should render the React mount point.' );
 	check( str_contains( $admin_page_html, 'cssUrl' ), 'Printed configuration should include the scoped stylesheet URL.' );
+
+	// ---- Phase 5: provider seam, unified completion contract ----
+	Quizzes::init();
+	Certificates::init();
+	Shortcodes::init();
+
+	check( isset( $GLOBALS['slms_post_types']['slms_quiz'], $GLOBALS['slms_post_types']['slms_certificate'] ), 'Quiz and certificate template CPTs should register.' );
+	same( true, $GLOBALS['slms_post_types']['slms_quiz']['show_in_rest'], 'Quizzes should support the REST API.' );
+	same( false, $GLOBALS['slms_post_types']['slms_quiz']['public'], 'Quizzes should not be publicly queryable.' );
+	same( false, $GLOBALS['slms_meta_fields']['slms_quiz']['_slms_quiz_questions']['show_in_rest'], 'Quiz answer keys must never expose through core REST meta.' );
+	check( isset( $GLOBALS['slms_meta_fields']['slms_course']['_slms_quiz_id'], $GLOBALS['slms_meta_fields']['slms_course']['_slms_certificate_id'] ), 'Course binding meta should register.' );
+
+	Settings::update( array( 'enable_native_quizzes' => true, 'verification_provider' => 'native_quiz', 'enable_native_certificates' => true, 'certificate_provider' => 'native_certificate' ) );
+	same( 'native_quiz', Verification::provider(), 'Verification facade should route to the native quiz provider.' );
+	same( 'native_certificate', Certificates::provider(), 'Certificate facade should route to the native engine.' );
+	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/quizzes'] ), 'Quiz list endpoint should register.' );
+	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/quizzes/(?P<id>\d+)/submit'] ), 'Quiz submit endpoint should register.' );
+	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/certificates/(?P<code>[a-f0-9\-]+)/download'] ), 'Certificate download endpoint should register.' );
+
+	// ---- Phase 6: quiz builder CRUD and answer-key stripping ----
+	$GLOBALS['slms_users'][1] = array( 'first_name' => 'Test', 'last_name' => 'Learner', 'user_email' => 'learner@example.test' );
+	$created = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Safety Verification' ) ) );
+	check( ! $created instanceof WP_Error, 'Admin quiz creation should succeed.' );
+	$quiz_id = absint( $created->data['id'] );
+	same( 'slms_quiz', get_post_type( $quiz_id ), 'Created quiz should use the native CPT.' );
+
+	$questions = array(
+		array( 'id' => 'q1', 'type' => 'single_choice', 'prompt' => 'Best PPE?', 'options' => array( array( 'id' => 'a', 'label' => 'Gloves' ), array( 'id' => 'b', 'label' => 'None' ) ), 'correct' => array( 'a' ) ),
+		array( 'id' => 'q2', 'type' => 'multi_choice', 'prompt' => 'Select hazards', 'options' => array( array( 'id' => 'a', 'label' => 'Laser' ), array( 'id' => 'b', 'label' => 'Smoke' ), array( 'id' => 'c', 'label' => 'Music' ) ), 'correct' => array( 'a', 'b' ) ),
+		array( 'id' => 'q3', 'type' => 'true_false', 'prompt' => 'Lasers emit light', 'correct' => array( 'true' ) ),
+		array( 'id' => 'q4', 'type' => 'attestation', 'prompt' => 'I attest completion', 'correct' => array( 'agree' ) ),
+	);
+	$saved = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'questions' => $questions, 'course_id' => 1, 'pass_percentage' => 80, 'max_attempts' => 2, 'require_lessons_complete' => true ) ) );
+	check( ! $saved instanceof WP_Error, 'Admin quiz save should succeed.' );
+	same( 1, $saved->data['course_id'], 'Quiz should bind to the submitted course.' );
+	same( $quiz_id, Quizzes::quiz_for_course( 1 ), 'Course-to-quiz binding should resolve.' );
+	same( 1, Quizzes::course_for_quiz( $quiz_id ), 'Quiz-to-course reverse lookup should be synchronized.' );
+
+	$edit_payload = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'context' => 'edit' ) ) );
+	check( ! $edit_payload instanceof WP_Error, 'Editor context should load for admins.' );
+	same( array( 'a' ), $edit_payload->data['questions'][0]['correct'], 'Editor context should include answer keys.' );
+
+	$learner_payload = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
+	check( ! $learner_payload instanceof WP_Error, 'Enrolled learners should load the quiz.' );
+	foreach ( $learner_payload->data['questions'] as $public_question ) {
+		check( ! isset( $public_question['correct'] ), 'Learner payload must strip every correct-answer key.' );
+	}
+	same( false, $learner_payload->data['locked'], 'Completed courses should unlock the quiz.' );
+	same( 2, $learner_payload->data['attempts_remaining'], 'Fresh quizzes should report the full attempt budget.' );
+
+	$GLOBALS['slms_current_user'] = 99;
+	$denied_quiz = Rest_API::get_quiz( new WP_REST_Request( array( 'id' => $quiz_id ) ) );
+	check( $denied_quiz instanceof WP_Error && 403 === $denied_quiz->data['status'], 'Unenrolled learners must not read the quiz.' );
+	$GLOBALS['slms_current_user'] = 1;
+
+	// ---- Phase 6: server-side grading and attempt audit ----
+	$stored_questions = Quizzes::questions( $quiz_id );
+	$perfect = Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) );
+	$grade = Quizzes::grade( $stored_questions, $perfect, 80 );
+	same( 100, $grade['score'], 'Perfect answers should score 100.' );
+	same( true, $grade['passed'], 'Perfect answers should pass.' );
+	$unsigned = Quizzes::normalize_answers( $stored_questions, array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => false ) );
+	$unsigned_grade = Quizzes::grade( $stored_questions, $unsigned, 75 );
+	same( 75, $unsigned_grade['score'], 'An unsigned attestation should lose its question point.' );
+	same( false, $unsigned_grade['passed'], 'An unsigned attestation must block a pass even above the threshold.' );
+
+	$failed = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'b', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	check( ! $failed instanceof WP_Error, 'A failing attempt should still be accepted and logged.' );
+	same( 75, $failed->data['score'], 'Server grading should score the failing attempt.' );
+	same( false, $failed->data['passed'], 'Below-threshold attempts must not pass.' );
+	same( '', $failed->data['certificate_url'], 'Failing attempts must not issue certificates.' );
+	same( 1, $failed->data['attempts_remaining'], 'Attempt budget should decrement.' );
+	check( ! Progress::is_verified( 1, 1 ), 'Failing attempts must not verify the course.' );
+	check( null === Certificates::record( 1, 1 ), 'Failing attempts must not issue a certificate record.' );
+	$first_attempt = Quizzes::attempts( 1, $quiz_id )[0];
+	same( array( 'b' ), $first_attempt['answers_snapshot']['q1'], 'Attempt snapshots should capture the submitted answers.' );
+
+	$GLOBALS['slms_actions_run'] = array();
+	$passed = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	check( ! $passed instanceof WP_Error, 'A passing attempt should succeed.' );
+	same( true, $passed->data['passed'], 'Perfect submissions should pass.' );
+	same( 0, $passed->data['attempts_remaining'], 'The attempt budget should exhaust.' );
+	check( str_contains( $passed->data['certificate_url'], '/certificates/' ), 'Passing attempts should return the native certificate URL.' );
+	check( Progress::is_verified( 1, 1 ), 'Passing attempts should verify the course.' );
+	$verified_record = Progress::verified_courses( 1 )[1];
+	same( 'native_quiz', $verified_record['provider'], 'Verification records should carry the provider.' );
+	same( $passed->data['attempt_id'], $verified_record['reference_id'], 'Verification records should reference the attempt.' );
+	$verified_hooks = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_course_verified' === $run[0] ) );
+	same( 1, count( $verified_hooks ), 'The unified verification action should fire once.' );
+	same( 'native_quiz', $verified_hooks[0][1][3]['provider'], 'The verification context should name the provider.' );
+	same( 1, $verified_hooks[0][1][3]['user_id'], 'The verification context should carry the user ID.' );
+	check( '' !== $verified_hooks[0][1][3]['verified_at'], 'The verification context should carry a timestamp.' );
+
+	$limited = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $quiz_id, 'answers' => array( 'q1' => 'a', 'q2' => array( 'a', 'b' ), 'q3' => 'true', 'q4' => true ) ) ) );
+	check( $limited instanceof WP_Error && 'simple_lms_quiz_attempt_limit' === $limited->code, 'Exhausted attempt budgets must be enforced server-side.' );
+	same( $first_attempt, Quizzes::attempts( 1, $quiz_id )[0], 'Attempt records must stay immutable across later submissions.' );
+	same( 2, count( Quizzes::attempts( 1, $quiz_id ) ), 'Every submission should append one audit record.' );
+
+	// ---- Phase 6: lesson-completion prerequisite ----
+	slms_post( 4, 'slms_course', 'Prerequisite Course' );
+	slms_post( 204, 'slms_lesson', 'Locked Lesson' );
+	Relationships::set_course_lesson_ids( 4, array( 204 ) );
+	Access::enroll_user( 1, array( 4 ) );
+	$prereq = Rest_API::update_quiz( new WP_REST_Request( array( 'id' => 0, 'title' => 'Prereq Quiz', 'course_id' => 4, 'questions' => array( $questions[0] ), 'pass_percentage' => 80, 'max_attempts' => 0 ) ) );
+	$prereq_id = absint( $prereq->data['id'] );
+	$locked_submit = Rest_API::submit_quiz( new WP_REST_Request( array( 'id' => $prereq_id, 'answers' => array( 'q1' => 'a' ) ) ) );
+	check( $locked_submit instanceof WP_Error && 'simple_lms_quiz_locked' === $locked_submit->code, 'Incomplete lessons must block quiz submission.' );
+	same( true, Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Learner payload should report the locked state.' );
+	Progress::mark_lesson_complete( 204, 4, 1 );
+	same( false, Quizzes::learner_payload( $prereq_id, 1 )['locked'], 'Completing the last lesson should unlock the quiz.' );
+
+	// ---- Phase 7: idempotent issuance and frozen snapshots ----
+	$record = Certificates::record( 1, 1 );
+	check( null !== $record, 'The passing attempt should have issued a certificate through the unified hook.' );
+	$code = (string) $record['certificate_code'];
+	check( 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $code ), 'Certificate codes should be UUIDs.' );
+	same( 'Test Learner', $record['student_name'], 'Issuance should freeze the learner name.' );
+	same( $code, Certificates::issue( 1, 1 )['certificate_code'], 'Re-issuance must be idempotent.' );
+	$GLOBALS['slms_posts'][1]->post_title = 'Renamed Course';
+	same( '10 Hour Course', Certificates::issue( 1, 1 )['course_title'], 'Frozen snapshots must survive course edits.' );
+	check( isset( get_option( 'simple_lms_certificate_codes', array() )[ $code ] ), 'The public code index should map the code to its owner.' );
+	check( null !== Certificates::find_by_code( $code ), 'Valid codes should resolve.' );
+	check( null === Certificates::find_by_code( 'not-a-code' ), 'Malformed codes must not resolve.' );
+
+	same( true, Certificates::can_download( $code, 1 ), 'Owners should download their certificates.' );
+	$GLOBALS['slms_admin'] = false;
+	same( false, Certificates::can_download( $code, 99 ), 'Other learners must not download the certificate.' );
+	$GLOBALS['slms_current_user'] = 99;
+	$forbidden = Rest_API::download_certificate( new WP_REST_Request( array( 'code' => $code ) ) );
+	check( $forbidden instanceof WP_Error && 403 === $forbidden->data['status'], 'Unauthorized downloads should return 403.' );
+	$GLOBALS['slms_current_user'] = 1;
+	$GLOBALS['slms_admin'] = true;
+	same( true, Certificates::can_download( $code, 99 ), 'Administrators may download any certificate.' );
+	$missing = Rest_API::download_certificate( new WP_REST_Request( array( 'code' => '00000000-0000-4000-8000-000000000000' ) ) );
+	check( $missing instanceof WP_Error && 404 === $missing->data['status'], 'Unknown codes should return 404.' );
+
+	// ---- Phase 5/7: dual-read certificate ledger ----
+	Settings::update( array( 'certificate_provider' => 'gravity_pdf' ) );
+	Progress::mark_course_verified( 2, 555, 1, 'cfg-legacy' );
+	$legacy_record = Progress::verified_courses( 1 )[2];
+	same( 'gravity_forms', $legacy_record['provider'], 'Legacy submissions should record the gravity_forms provider.' );
+	same( '555', $legacy_record['reference_id'], 'Legacy submissions should reference the entry ID.' );
+	check( null === Certificates::record( 2, 1 ), 'The legacy engine must not issue native records.' );
+	$legacy_url = Providers::certificate_url( 2, 1 );
+	check( str_contains( $legacy_url, 'gpdf=1' ) && str_contains( $legacy_url, 'lid=555' ), 'Historical Gravity PDF certificates should stay resolvable.' );
+	check( str_contains( Providers::certificate_url( 1, 1 ), '/certificates/' ), 'Native certificates must stay resolvable under the legacy engine.' );
+	$ledger = Shortcodes::certificates();
+	check( str_contains( $ledger, '10 Hour Course' ), 'The ledger should show the frozen native certificate title.' );
+	check( str_contains( $ledger, '8 Hour Course' ), 'The ledger should aggregate historical Gravity PDF certificates.' );
+
+	// ---- Phase 7: rendering, verification shortcode, auto-placement ----
+	$html = Certificates::render_html( $record );
+	check( str_contains( $html, 'Test Learner' ) && str_contains( $html, '10 Hour Course' ), 'Merge tags should resolve from the frozen snapshot.' );
+	check( ! str_contains( $html, '{student_name}' ), 'No unresolved merge tags may remain.' );
+	check( ! str_contains( $html, 'display: flex' ) && ! str_contains( $html, 'display: grid' ), 'Certificate layout must stay CSS 2.1 for deterministic PDF output.' );
+	$pdf = Certificates::render_pdf( $record );
+	check( null !== $pdf && str_starts_with( $pdf, '%PDF' ), 'The scoped Dompdf engine should produce a PDF.' );
+	check( ! class_exists( 'Dompdf\\Dompdf' ), 'The scoped engine must not declare the global Dompdf namespace.' );
+	Settings::update( array( 'certificate_pdf_enabled' => false ) );
+	check( null === Certificates::render_pdf( $record ), 'Disabling PDF generation should fall back to HTML.' );
+	Settings::update( array( 'certificate_pdf_enabled' => true ) );
+
+	$_GET['certificate_code'] = $code;
+	$verify_output = Shortcodes::verify_certificate();
+	check( str_contains( $verify_output, 'Test Learner' ) && str_contains( $verify_output, '10 Hour Course' ), 'Public verification should show name and course.' );
+	check( ! str_contains( $verify_output, 'learner@example.test' ), 'Public verification must never expose private user data.' );
+	$_GET['certificate_code'] = 'invalid';
+	check( str_contains( Shortcodes::verify_certificate(), 'No certificate matches' ), 'Invalid codes should report a friendly failure.' );
+	unset( $_GET['certificate_code'] );
+
+	$GLOBALS['slms_singular']   = 'slms_course';
+	$GLOBALS['slms_queried_id'] = 1;
+	$auto = Quizzes::filter_course_content( 'Course body.' );
+	check( str_contains( $auto, 'data-simple-lms-quiz' ), 'Completed native courses should auto-place the quiz runner.' );
+	same( $auto, Quizzes::filter_course_content( $auto ), 'Auto-placement must not double-render an existing quiz.' );
+	$GLOBALS['slms_singular']   = '';
+	$GLOBALS['slms_queried_id'] = 0;
+	check( str_contains( Shortcodes::quiz( array( 'id' => $quiz_id ) ), 'data-quiz-id="' . $quiz_id . '"' ), 'The quiz shortcode should render the runner container.' );
+	check( str_contains( Quizzes::verification_url( 1 ), '#simple-lms-quiz' ), 'Native verification URLs should anchor to the quiz.' );
+
+	// ---- Phase 7: template binding and settings additions ----
+	$template_id = wp_insert_post( array( 'post_type' => 'slms_certificate', 'post_status' => 'publish', 'post_title' => 'Default Template' ) );
+	Settings::update( array( 'default_certificate_template_id' => $template_id ) );
+	Settings::update( array( 'account_page_id' => 322 ) );
+	same( $template_id, Settings::get( 'default_certificate_template_id' ), 'Partial saves must preserve the default certificate template.' );
+	same( $template_id, Certificates::template_for_course( 3 ), 'Unassigned courses should fall back to the site default template.' );
+	$custom_template = wp_insert_post( array( 'post_type' => 'slms_certificate', 'post_status' => 'publish', 'post_title' => 'Custom Template' ) );
+	update_post_meta( 1, '_slms_certificate_id', $custom_template );
+	same( $custom_template, Certificates::template_for_course( 1 ), 'Course assignments should override the site default.' );
+	Settings::update( array( 'verification_form_id' => 0 ) );
+	same( true, Settings::is_configured(), 'Native verification mode must not require Gravity Forms identifiers.' );
+	Settings::update( array( 'verification_form_id' => 5 ) );
 
 	echo 'PASS: ' . $GLOBALS['slms_assertions'] . " assertions\n";
 }
