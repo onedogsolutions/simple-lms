@@ -64,6 +64,10 @@ final class SLMS_Settings {
 			'completed_lessons_meta'              => '_slms_completed_lessons',
 			'completed_courses_meta'              => '_slms_completed_courses',
 			'verified_courses_meta'               => '_slms_verified_courses',
+			'pmpro_sync_native_enrollment'        => false,
+			'pmpro_show_course_links_on_confirmation' => true,
+			'pmpro_allow_manual_enrollment_override'  => true,
+			'pmpro_default_checkout_cta_label'    => 'Enroll Now',
 		);
 	}
 
@@ -89,9 +93,15 @@ final class SLMS_Settings {
 	 * @return array<string, mixed>
 	 */
 	private static function normalize( array $settings ): array {
-		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override', 'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation', 'pmpro_allow_manual_enrollment_override' );
 		foreach ( $booleans as $key ) {
 			$settings[ $key ] = rest_sanitize_boolean( $settings[ $key ] ?? false );
+		}
+
+		// The checkout CTA label always has a usable fallback.
+		$settings['pmpro_default_checkout_cta_label'] = sanitize_text_field( (string) ( $settings['pmpro_default_checkout_cta_label'] ?? '' ) );
+		if ( '' === $settings['pmpro_default_checkout_cta_label'] ) {
+			$settings['pmpro_default_checkout_cta_label'] = self::defaults()['pmpro_default_checkout_cta_label'];
 		}
 
 		$enums = array(
@@ -166,6 +176,7 @@ final class SLMS_Settings {
 			'completed_lessons_meta',
 			'completed_courses_meta',
 			'verified_courses_meta',
+			'pmpro_default_checkout_cta_label',
 		);
 		foreach ( $keys as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
@@ -180,7 +191,7 @@ final class SLMS_Settings {
 			}
 		}
 
-		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override', 'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation', 'pmpro_allow_manual_enrollment_override' );
 		foreach ( $booleans as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
 				$clean[ $key ] = rest_sanitize_boolean( $input[ $key ] );

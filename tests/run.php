@@ -192,8 +192,14 @@ namespace {
 	function register_taxonomy( string $taxonomy, array $types, array $args ): void {
 		$GLOBALS['slms_taxonomies'][ $taxonomy ] = array( 'types' => $types, 'args' => $args );
 	}
-	function register_post_meta( string $type, string $key, array $args ): void {
+	function register_post_meta( string $type, string $key, array $args ): bool {
+		// Mirrors WordPress: array meta with show_in_rest === true and no item schema
+		// is refused outright and never registered.
+		if ( 'array' === ( $args['type'] ?? '' ) && true === ( $args['show_in_rest'] ?? false ) ) {
+			return false;
+		}
 		$GLOBALS['slms_meta_fields'][ $type ][ $key ] = $args;
+		return true;
 	}
 	function register_meta( string $type, string $key, array $args ): void {
 		$GLOBALS['slms_meta_fields'][ $type ][ $key ] = $args;
@@ -216,6 +222,10 @@ namespace {
 	function get_the_title( int|WP_Post $post ): string {
 		$id = $post instanceof WP_Post ? $post->ID : $post;
 		return isset( $GLOBALS['slms_posts'][ $id ] ) ? $GLOBALS['slms_posts'][ $id ]->post_title : '';
+	}
+	function get_the_excerpt( int|WP_Post $post ): string {
+		$id = $post instanceof WP_Post ? $post->ID : $post;
+		return isset( $GLOBALS['slms_posts'][ $id ] ) ? $GLOBALS['slms_posts'][ $id ]->post_excerpt : '';
 	}
 	function get_permalink( int|WP_Post $post ): string {
 		$id = $post instanceof WP_Post ? $post->ID : $post;
@@ -405,10 +415,75 @@ namespace {
 	function wp_json_encode( mixed $data, int $flags = 0 ): string {
 		return (string) json_encode( $data, $flags );
 	}
+	function checked( mixed $checked, mixed $current = true ): void {
+		echo (string) $checked === (string) $current ? ' checked="checked"' : '';
+	}
+	function admin_url( string $path = '' ): string {
+		return 'https://example.test/wp-admin/' . ltrim( $path, '/' );
+	}
+	function wp_verify_nonce( string $nonce, string $action = '' ): bool {
+		return 'test-nonce' === $nonce;
+	}
+	function wp_nonce_field( string $action = '', string $name = '_wpnonce' ): void {
+		echo '<input type="hidden" name="' . esc_attr( $name ) . '" value="test-nonce" />';
+	}
+
+	// ---- Lightweight PMPro 3.x stubs (levels live in tables, not posts) ----
+	define( 'ARRAY_A', 'ARRAY_A' );
+	$GLOBALS['slms_pmpro_levels']       = array();
+	$GLOBALS['slms_pmpro_user_levels']  = array();
+	$GLOBALS['slms_pmpro_level_meta']   = array();
+	$GLOBALS['slms_pmpro_groups']       = array();
+	$GLOBALS['slms_pmpro_levels_groups'] = array();
+
+	function pmpro_getAllLevels( bool $include_hidden = false ): array {
+		return $GLOBALS['slms_pmpro_levels'];
+	}
+	function pmpro_getMembershipLevelsForUser( int $user_id ): array {
+		return $GLOBALS['slms_pmpro_user_levels'][ $user_id ] ?? array();
+	}
+	function get_pmpro_membership_level_meta( int $level_id, string $key, bool $single = false ): mixed {
+		$value = $GLOBALS['slms_pmpro_level_meta'][ $level_id ][ $key ] ?? '';
+		return $single ? $value : ( '' === $value ? array() : array( $value ) );
+	}
+	function update_pmpro_membership_level_meta( int $level_id, string $key, mixed $value ): bool {
+		$GLOBALS['slms_pmpro_level_meta'][ $level_id ][ $key ] = $value;
+		return true;
+	}
+	function pmpro_url( string $page, string $query = '' ): string {
+		return 'https://example.test/membership-' . $page . '/' . $query;
+	}
+
+	final class SLMS_Test_WPDB {
+		public string $pmpro_groups = 'wp_pmpro_groups';
+		public string $pmpro_membership_levels_groups = 'wp_pmpro_membership_levels_groups';
+		public function get_results( string $query, string $output = 'OBJECT' ): array {
+			return str_contains( $query, 'pmpro_groups' ) ? $GLOBALS['slms_pmpro_groups'] : array();
+		}
+		public function get_var( string $query ): mixed {
+			// Mirrors PMPro's real schema: `level` and `group`, not level_id/group_id.
+			if ( preg_match( '/`level` = (\d+)/', $query, $matches ) ) {
+				foreach ( $GLOBALS['slms_pmpro_levels_groups'] as $row ) {
+					if ( (int) $row['level'] === (int) $matches[1] ) {
+							return $row['group'];
+					}
+				}
+			}
+			return null;
+		}
+		public function prepare( string $query, mixed ...$args ): string {
+			foreach ( $args as $arg ) {
+				$query = preg_replace( '/%[ds]/', (string) $arg, $query, 1 );
+			}
+			return $query;
+		}
+	}
+	$GLOBALS['wpdb'] = new SLMS_Test_WPDB();
 
 	require_once dirname( __DIR__ ) . '/includes/class-slms-settings.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-post-types.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-relationships.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-pmpro.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-access.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-progress.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-providers.php';
@@ -477,6 +552,14 @@ namespace {
 	same( 'index.php?pagename=uncollided-page', $preferred_rewrite_rules['uncollided-page/?$'], 'Unrelated rewrite rules should remain untouched.' );
 	check( in_array( 'excerpt', $GLOBALS['slms_post_types']['slms_lesson']['supports'], true ), 'Lessons should support excerpts.' );
 	check( isset( $GLOBALS['slms_meta_fields']['slms_course']['_slms_lesson_ids'] ), 'Ordered lesson meta should be registered.' );
+	// Every REST-exposed array meta needs an explicit item schema, or WordPress drops it.
+	foreach ( array( 'slms_course' => array( '_slms_lesson_ids', '_lms_pmpro_levels', '_slms_pmpro_level_ids' ), 'slms_lesson' => array( '_slms_course_ids' ) ) as $meta_type => $meta_keys ) {
+		foreach ( $meta_keys as $meta_key ) {
+			$registered = $GLOBALS['slms_meta_fields'][ $meta_type ][ $meta_key ] ?? null;
+			check( null !== $registered, sprintf( 'Array meta %s should register.', $meta_key ) );
+			same( 'integer', $registered['show_in_rest']['schema']['items']['type'] ?? null, sprintf( 'Array meta %s should declare an integer item schema.', $meta_key ) );
+		}
+	}
 	SLMS_Access::register_meta();
 	check( isset( $GLOBALS['slms_meta_fields']['user']['_slms_enrolled_courses'] ), 'Native enrollment meta should be registered.' );
 
@@ -859,6 +942,155 @@ namespace {
 	SLMS_Settings::update( array( 'verification_form_id' => 0 ) );
 	same( true, SLMS_Settings::is_configured(), 'Native verification mode must not require Gravity Forms identifiers.' );
 	SLMS_Settings::update( array( 'verification_form_id' => 5 ) );
+
+	// ---- Phase 9: PMPro level bindings and reverse lookup ----
+	slms_post( 5, 'slms_course', 'Checkout Course' );
+	$level_a = (object) array( 'id' => 10, 'name' => 'Course A Level', 'initial_payment' => 185.0, 'billing_amount' => 0, 'cycle_number' => 0, 'cycle_period' => '', 'expiration_number' => 0, 'expiration_period' => '', 'allow_signups' => 1 );
+	$level_b = (object) array( 'id' => 11, 'name' => 'Course B Level', 'initial_payment' => 159.0, 'billing_amount' => 0, 'cycle_number' => 0, 'cycle_period' => '', 'expiration_number' => 0, 'expiration_period' => '', 'allow_signups' => 1 );
+	$level_bundle = (object) array( 'id' => 12, 'name' => 'Bundle Level', 'initial_payment' => 300.0, 'billing_amount' => 0, 'cycle_number' => 0, 'cycle_period' => '', 'expiration_number' => 0, 'expiration_period' => '', 'allow_signups' => 1 );
+	$level_solo = (object) array( 'id' => 13, 'name' => 'Solo Level', 'initial_payment' => 50.0, 'billing_amount' => 0, 'cycle_number' => 0, 'cycle_period' => '', 'expiration_number' => 0, 'expiration_period' => '', 'allow_signups' => 1 );
+	$GLOBALS['slms_pmpro_levels'] = array( 10 => $level_a, 11 => $level_b, 12 => $level_bundle, 13 => $level_solo );
+
+	check( SLMS_PMPro::is_active(), 'PMPro stubs should activate the integration.' );
+	check( SLMS_PMPro::set_level_course_ids( 10, array( 1 ) ), 'Level A bindings should save.' );
+	check( SLMS_PMPro::set_level_course_ids( 11, array( 2 ) ), 'Level B bindings should save.' );
+	check( SLMS_PMPro::set_level_course_ids( 12, array( 1, 2 ) ), 'Bundle bindings should save.' );
+	check( SLMS_PMPro::set_level_course_ids( 13, array( 5 ) ), 'Solo bindings should save.' );
+	same( array( 1 ), SLMS_PMPro::level_course_ids( 10 ), 'Level meta should persist through the PMPro levelmeta API.' );
+	same( array( 10, 12 ), SLMS_PMPro::course_level_ids( 1 ), 'Course reverse lookup should aggregate every binding level.' );
+	same( array( 11, 12 ), SLMS_PMPro::course_level_ids( 2 ), 'Shared courses should resolve both tiers.' );
+	same( array( 13 ), SLMS_PMPro::course_level_ids( 5 ), 'Single-tier courses should resolve one level.' );
+	check( SLMS_PMPro::set_level_course_ids( 13, array( 201 ) ), 'Non-course posts should be filtered out of bindings.' );
+	same( array(), SLMS_PMPro::level_course_ids( 13 ), 'Invalid bindings should save as an empty list.' );
+	SLMS_PMPro::set_level_course_ids( 13, array( 5 ) );
+
+	// Nonce-protected admin save path.
+	$_POST['slms_pmpro_course_ids_present'] = '1';
+	$_POST['slms_pmpro_level_nonce']        = 'test-nonce';
+	$_POST['slms_pmpro_course_ids']         = array( '5', '3' );
+	SLMS_PMPro::save_level_settings( 13 );
+	same( array( 5, 3 ), SLMS_PMPro::level_course_ids( 13 ), 'The level edit form should save submitted course IDs.' );
+	same( array( 13 ), SLMS_PMPro::course_level_ids( 3 ), 'Form saves should synchronize the reverse lookup.' );
+	$_POST['slms_pmpro_level_nonce'] = 'bad-nonce';
+	SLMS_PMPro::save_level_settings( 13 );
+	same( array( 5, 3 ), SLMS_PMPro::level_course_ids( 13 ), 'Invalid nonces must not change bindings.' );
+	$_POST['slms_pmpro_level_nonce'] = 'test-nonce';
+	$_POST['slms_pmpro_course_ids']  = array( '5' );
+	SLMS_PMPro::save_level_settings( 13 );
+	unset( $_POST['slms_pmpro_course_ids_present'], $_POST['slms_pmpro_level_nonce'], $_POST['slms_pmpro_course_ids'] );
+
+	// ---- Phase 9: multi-level access resolution and manual overrides ----
+	SLMS_Settings::update( array( 'access_method' => 'pmpro' ) );
+	SLMS_Access::flush_cache();
+	$GLOBALS['slms_pmpro_user_levels'][50] = array( $level_a, $level_b );
+	same( array( 1, 2 ), SLMS_Access::accessible_course_ids( 50 ), 'Multiple active levels should union their course bindings.' );
+	same( true, SLMS_Access::can_access( 1, 50 ), 'Level A should grant its course.' );
+	same( true, SLMS_Access::can_access( 2, 50 ), 'Level B should grant its course simultaneously.' );
+	same( false, SLMS_Access::can_access( 5, 50 ), 'Unheld levels must not grant access.' );
+
+	check( SLMS_Access::enroll_user( 50, array( 3 ) ), 'Admins should comp native enrollment under PMPro mode.' );
+	same( true, SLMS_Access::can_access( 3, 50 ), 'Manual overrides should grant access by default.' );
+	SLMS_Settings::update( array( 'pmpro_allow_manual_enrollment_override' => false ) );
+	SLMS_Access::flush_cache();
+	same( false, SLMS_Access::can_access( 3, 50 ), 'Disabling overrides must hide manual comps.' );
+	same( array( 1, 2 ), SLMS_Access::accessible_course_ids( 50 ), 'Disabled overrides must not leak comps into the accessible list.' );
+	SLMS_Settings::update( array( 'pmpro_allow_manual_enrollment_override' => true ) );
+	SLMS_Access::flush_cache();
+	same( true, SLMS_Access::can_access( 3, 50 ), 'Re-enabled overrides should restore comp access.' );
+
+	// ---- Phase 9: checkout CTA resolution ----
+	check( str_contains( SLMS_PMPro::checkout_url( 5 ), 'membership-checkout/?pmpro_level=13' ), 'Single-tier courses should link to the exact level checkout.' );
+	check( str_contains( SLMS_PMPro::checkout_url( 1 ), 'membership-levels/' ), 'Multi-tier courses should link to the Levels page.' );
+	same( '', SLMS_PMPro::checkout_url( 4 ), 'Unbound courses must not produce a checkout URL.' );
+	same( 'Enroll Now', SLMS_PMPro::checkout_cta_label(), 'The default CTA label should be Enroll Now.' );
+	$GLOBALS['slms_current_user'] = 99;
+	$catalog = SLMS_Shortcodes::courses();
+	check( str_contains( $catalog, 'membership-checkout/?pmpro_level=13' ) && str_contains( $catalog, 'Enroll Now' ), 'Locked catalog cards should render the PMPro checkout CTA.' );
+	$GLOBALS['slms_current_user'] = 1;
+
+	// ---- Phase 9: enrollment lifecycle sync ----
+	$GLOBALS['slms_actions_run'] = array();
+	SLMS_PMPro::handle_level_changes( array( 50 => array( $level_a ) ) );
+	$enrolled_hooks = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_user_enrolled' === $run[0] ) );
+	$unenrolled_hooks = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_user_unenrolled' === $run[0] ) );
+	same( 1, count( $enrolled_hooks ), 'Only newly granted courses should fire the enrollment hook.' );
+	same( 2, $enrolled_hooks[0][1][1], 'The enrollment hook should name the newly granted course.' );
+	same( 'pmpro', $enrolled_hooks[0][1][2]['source'], 'The enrollment context should name PMPro as the source.' );
+	same( array( 10, 11 ), $enrolled_hooks[0][1][2]['level_ids'], 'The enrollment context should carry the active level IDs.' );
+	same( 0, count( $unenrolled_hooks ), 'Adding a level must not unenroll anything.' );
+	check( ! in_array( 2, SLMS_Access::enrolled_course_ids( 50 ), true ), 'Dynamic mode must not mirror checkout into native enrollment.' );
+
+	SLMS_Settings::update( array( 'pmpro_sync_native_enrollment' => true ) );
+	$GLOBALS['slms_pmpro_user_levels'][51] = array( $level_solo );
+	SLMS_PMPro::handle_level_changes( array( 51 => array() ) );
+	same( array( 5 ), SLMS_Access::enrolled_course_ids( 51 ), 'Mirroring enabled should write native enrollment on checkout.' );
+	SLMS_Settings::update( array( 'pmpro_sync_native_enrollment' => false ) );
+
+	$GLOBALS['slms_pmpro_user_levels'][50] = array( $level_b );
+	$GLOBALS['slms_actions_run'] = array();
+	SLMS_PMPro::handle_level_changes( array( 50 => array( $level_a, $level_b ) ) );
+	$revoked = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_user_unenrolled' === $run[0] ) );
+	same( 1, count( $revoked ), 'Canceling a level should fire one unenrollment hook.' );
+	same( 1, $revoked[0][1][1], 'The unenrollment hook should name the revoked course.' );
+	same( false, SLMS_Access::can_access( 1, 50 ), 'Revoked levels must lock their courses again.' );
+	same( true, SLMS_Access::can_access( 2, 50 ), 'The remaining level must keep its course unlocked.' );
+
+	$GLOBALS['slms_pmpro_user_levels'][52] = array( $level_a, $level_bundle );
+	$GLOBALS['slms_actions_run'] = array();
+	$GLOBALS['slms_pmpro_user_levels'][52] = array( $level_bundle );
+	SLMS_PMPro::handle_level_changes( array( 52 => array( $level_a, $level_bundle ) ) );
+	$still_covered = array_values( array_filter( $GLOBALS['slms_actions_run'], static fn( array $run ): bool => 'simple_lms_user_unenrolled' === $run[0] ) );
+	same( 0, count( $still_covered ), 'Courses covered by another active level must not be unenrolled.' );
+
+	// ---- Phase 9: reverse lookup cleanup on unbind and delete ----
+	SLMS_PMPro::set_level_course_ids( 12, array() );
+	same( array( 10 ), SLMS_PMPro::course_level_ids( 1 ), 'Unbinding a level should prune the reverse lookup.' );
+	same( array( 11 ), SLMS_PMPro::course_level_ids( 2 ), 'Unbinding must preserve other levels.' );
+	unset( $GLOBALS['slms_pmpro_levels'][10], $GLOBALS['slms_pmpro_level_meta'][10] );
+	SLMS_PMPro::delete_level( 10 );
+	same( '', get_post_meta( 1, SLMS_PMPro::COURSE_LEVEL_META, true ), 'Deleting the last binding level should remove the reverse meta.' );
+	same( array( 11 ), SLMS_PMPro::course_level_ids( 2 ), 'Level deletion must not disturb unrelated courses.' );
+	same( array( 13 ), SLMS_PMPro::course_level_ids( 5 ), 'Level deletion must preserve solo bindings.' );
+
+	// ---- Phase 9: groups, REST surface, and confirmation ----
+	$GLOBALS['slms_pmpro_groups'] = array( array( 'id' => 7, 'name' => 'Courses', 'allow_multiple_selections' => 1 ) );
+	$GLOBALS['slms_pmpro_levels_groups'] = array( array( 'level' => 11, 'group' => 7 ) );
+	same( true, SLMS_PMPro::multi_select_group_ready(), 'A multi-select group should be detected.' );
+	same( 'Courses', SLMS_PMPro::group_for_level( 11 )['name'], 'Grouped levels should resolve their group.' );
+	check( null === SLMS_PMPro::group_for_level( 12 ), 'Ungrouped levels should resolve null.' );
+
+	SLMS_REST_API::register_routes();
+	check( isset( $GLOBALS['slms_routes']['simple-lms/v1']['/pmpro/levels'] ), 'The PMPro levels endpoint should register.' );
+	$levels_response = SLMS_REST_API::pmpro_levels();
+	same( true, $levels_response->data['active'], 'The levels endpoint should report PMPro active.' );
+	same( 3, count( $levels_response->data['levels'] ), 'The levels endpoint should list remaining levels.' );
+	$settings_response = SLMS_REST_API::get_settings();
+	same( true, $settings_response->data['status']['pmpro_active'], 'System status should report pmpro_active.' );
+	same( 3, $settings_response->data['status']['pmpro_level_count'], 'System status should count levels.' );
+	same( true, $settings_response->data['status']['pmpro_multi_select_group_ready'], 'System status should report group readiness.' );
+	check( ! empty( $settings_response->data['meta']['pmpro_levels'] ), 'Settings meta should expose pmpro_levels.' );
+
+	$confirmation = SLMS_PMPro::confirmation_courses( 'Thanks!', (object) array( 'membership_level_id' => 13 ) );
+	check( str_contains( $confirmation, 'Start Your Course' ) && str_contains( $confirmation, 'Checkout Course' ), 'Confirmation should link every course unlocked by the purchased level.' );
+	SLMS_Settings::update( array( 'pmpro_show_course_links_on_confirmation' => false ) );
+	same( 'Thanks!', SLMS_PMPro::confirmation_courses( 'Thanks!', (object) array( 'membership_level_id' => 13 ) ), 'Disabling confirmation links must leave the message untouched.' );
+	SLMS_Settings::update( array( 'pmpro_show_course_links_on_confirmation' => true ) );
+
+	// ---- Phase 9: settings defaults and sanitization ----
+	$pmpro_defaults = SLMS_Settings::defaults();
+	same( false, $pmpro_defaults['pmpro_sync_native_enrollment'], 'Native mirroring should default off (dynamic access recommended).' );
+	same( true, $pmpro_defaults['pmpro_show_course_links_on_confirmation'], 'Confirmation links should default on.' );
+	same( true, $pmpro_defaults['pmpro_allow_manual_enrollment_override'], 'Manual comps should default on.' );
+	SLMS_Settings::update( array( 'pmpro_default_checkout_cta_label' => '' ) );
+	same( 'Enroll Now', SLMS_Settings::get( 'pmpro_default_checkout_cta_label' ), 'Empty CTA labels should fall back to the default.' );
+	SLMS_Settings::update( array( 'pmpro_default_checkout_cta_label' => 'Buy this course' ) );
+	same( 'Buy this course', SLMS_PMPro::checkout_cta_label(), 'Custom CTA labels should apply.' );
+	SLMS_Settings::update( array( 'pmpro_default_checkout_cta_label' => 'Enroll Now' ) );
+
+	// Restore shared state for any later assertions.
+	SLMS_Settings::update( array( 'access_method' => 'native' ) );
+	SLMS_Access::flush_cache();
+	$GLOBALS['slms_pmpro_user_levels'] = array();
 
 	echo 'PASS: ' . $GLOBALS['slms_assertions'] . " assertions\n";
 }

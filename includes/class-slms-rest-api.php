@@ -176,6 +176,16 @@ final class SLMS_REST_API {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/pmpro/levels',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( self::class, 'pmpro_levels' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/settings',
 			array(
 				array(
@@ -533,6 +543,24 @@ final class SLMS_REST_API {
 	}
 
 	/**
+	 * List PMPro levels, groups, and course bindings for admin tooling.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public static function pmpro_levels(): \WP_REST_Response {
+		return new \WP_REST_Response(
+			array(
+				'active'                     => SLMS_PMPro::is_active(),
+				'version'                    => defined( 'PMPRO_VERSION' ) ? PMPRO_VERSION : null,
+				'levels'                     => SLMS_PMPro::levels_summary(),
+				'groups'                     => array_values( SLMS_PMPro::groups() ),
+				'multi_select_group_ready'   => SLMS_PMPro::multi_select_group_ready(),
+			),
+			200
+		);
+	}
+
+	/**
 	 * Get settings and system status for the admin shell.
 	 *
 	 * @return \WP_REST_Response
@@ -602,6 +630,7 @@ final class SLMS_REST_API {
 			'gravity_pdf_mismatch'        => false,
 			'gravity_pdf_mismatch_reasons' => array(),
 			'presto_player'               => post_type_exists( 'pp_video_block' ),
+			'pmpro_levels'                => SLMS_PMPro::is_active() ? SLMS_PMPro::levels_summary() : array(),
 		);
 
 		$certificate_templates = get_posts(
@@ -695,6 +724,10 @@ final class SLMS_REST_API {
 			'presto_player'     => defined( 'PRESTO_PLAYER_VERSION' ) ? PRESTO_PLAYER_VERSION : false,
 			'woocommerce'       => class_exists( 'WooCommerce' ),
 			'pmpro'             => function_exists( 'pmpro_getMembershipLevelsForUser' ),
+			'pmpro_active'      => SLMS_PMPro::is_active(),
+			'pmpro_version'     => defined( 'PMPRO_VERSION' ) ? PMPRO_VERSION : false,
+			'pmpro_level_count' => count( SLMS_PMPro::all_levels() ),
+			'pmpro_multi_select_group_ready' => SLMS_PMPro::multi_select_group_ready(),
 			'gravity_forms'     => class_exists( 'GFCommon' ) ? (string) ( \GFCommon::$version ?? '' ) : false,
 			'gravity_pdf'       => class_exists( 'GFPDF_Core_Model' ) || defined( 'GFPDF_VERSION' ),
 			'namespace'         => self::NAMESPACE,

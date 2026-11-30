@@ -86,11 +86,13 @@ final class SLMS_Access {
 	/**
 	 * Enroll a user in one or more native courses.
 	 *
-	 * @param int   $user_id   User ID.
+	 * @param int   $user_id    User ID.
 	 * @param int[] $course_ids Course post IDs.
+	 * @param array $context    Optional source context passed to the hook.
+	 * @param bool  $fire_hooks Whether to fire the bulk enrollment hook.
 	 * @return bool
 	 */
-	public static function enroll_user( int $user_id, array $course_ids ): bool {
+	public static function enroll_user( int $user_id, array $course_ids, array $context = array(), bool $fire_hooks = true ): bool {
 		$user_id = absint( $user_id );
 		if ( $user_id < 1 || ! get_userdata( $user_id ) ) {
 			return false;
@@ -114,18 +116,22 @@ final class SLMS_Access {
 			return false;
 		}
 		self::flush_cache();
-		do_action( 'simple_lms_user_enrolled', $user_id, $added );
+		if ( $fire_hooks ) {
+			do_action( 'simple_lms_user_enrolled', $user_id, $added, $context );
+		}
 		return true;
 	}
 
 	/**
 	 * Remove native course enrollments for a user.
 	 *
-	 * @param int   $user_id   User ID.
+	 * @param int   $user_id    User ID.
 	 * @param int[] $course_ids Course post IDs.
+	 * @param array $context    Optional source context passed to the hook.
+	 * @param bool  $fire_hooks Whether to fire the bulk unenrollment hook.
 	 * @return bool
 	 */
-	public static function unenroll_user( int $user_id, array $course_ids ): bool {
+	public static function unenroll_user( int $user_id, array $course_ids, array $context = array(), bool $fire_hooks = true ): bool {
 		$user_id = absint( $user_id );
 		if ( $user_id < 1 ) {
 			return false;
@@ -141,7 +147,9 @@ final class SLMS_Access {
 			return false;
 		}
 		self::flush_cache();
-		do_action( 'simple_lms_user_unenrolled', $user_id, $removed );
+		if ( $fire_hooks ) {
+			do_action( 'simple_lms_user_unenrolled', $user_id, $removed, $context );
+		}
 		return true;
 	}
 
@@ -187,7 +195,7 @@ final class SLMS_Access {
 		} elseif ( 'woocommerce' === $method ) {
 			$values = self::woocommerce_course_ids( $user_id );
 		} elseif ( 'pmpro' === $method ) {
-			$values = self::pmpro_course_ids( $user_id );
+			$values = self::pmpro_accessible_ids( $user_id );
 		} else {
 			$values = array();
 		}
@@ -283,11 +291,14 @@ final class SLMS_Access {
 	 * @return bool
 	 */
 	private static function from_pmpro( int $course_id, int $user_id ): bool {
-		return in_array( $course_id, self::pmpro_course_ids( $user_id ), true );
+		return in_array( $course_id, self::pmpro_accessible_ids( $user_id ), true );
 	}
 
 	/**
 	 * Get course IDs mapped to the user's PMPro levels.
+	 *
+	 * Uses the PMPro 3.x multi-level API and the levelmeta table; levels are
+	 * not posts, so get_post_meta() must never be used for level bindings.
 	 *
 	 * @param int $user_id User ID.
 	 * @return int[]
@@ -296,11 +307,28 @@ final class SLMS_Access {
 		if ( ! function_exists( 'pmpro_getMembershipLevelsForUser' ) ) {
 			return array();
 		}
-		$meta_key   = (string) SLMS_Settings::get( 'pmpro_course_meta', '_slms_course_ids' );
 		$course_ids = array();
 		foreach ( (array) pmpro_getMembershipLevelsForUser( $user_id ) as $level ) {
-			$level_id = is_object( $level ) ? (int) $level->ID : (int) $level;
-			$course_ids = array_merge( $course_ids, SLMS_Relationships::normalize_ids( get_post_meta( $level_id, $meta_key, true ) ) );
+			$level_id   = is_object( $level ) ? absint( $level->id ?? $level->ID ?? 0 ) : absint( $level );
+			$course_ids = array_merge( $course_ids, SLMS_PMPro::level_course_ids( $level_id ) );
+		}
+		return array_values( array_unique( $course_ids ) );
+	}
+
+	/**
+	 * PMPro course access plus optional manual admin comps.
+	 *
+	 * When pmpro_allow_manual_enrollment_override is enabled, native
+	 * _slms_enrolled_courses grants are unioned with live level access so
+	 * admins can comp learners without a purchase.
+	 *
+	 * @param int $user_id User ID.
+	 * @return int[]
+	 */
+	private static function pmpro_accessible_ids( int $user_id ): array {
+		$course_ids = self::pmpro_course_ids( $user_id );
+		if ( SLMS_Settings::get( 'pmpro_allow_manual_enrollment_override', true ) ) {
+			$course_ids = array_merge( $course_ids, self::enrolled_course_ids( $user_id ) );
 		}
 		return array_values( array_unique( $course_ids ) );
 	}

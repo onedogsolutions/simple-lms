@@ -159,6 +159,7 @@ final class SLMS_Post_Types {
 		self::register_meta( self::COURSE, '_slms_course_price', 'number' );
 		self::register_meta( self::COURSE, '_lms_completion_redirect', 'string' );
 		self::register_meta( self::COURSE, '_lms_pmpro_levels', 'array' );
+		self::register_meta( self::COURSE, SLMS_PMPro::COURSE_LEVEL_META, 'array' );
 		self::register_meta( self::COURSE, '_slms_quiz_id', 'integer' );
 		self::register_meta( self::COURSE, '_slms_certificate_id', 'integer' );
 		self::register_meta( self::LESSON, '_slms_course_ids', 'array' );
@@ -247,7 +248,7 @@ final class SLMS_Post_Types {
 		foreach ( self::course_assignments( $post_id ) as $assignment ) {
 			$links[] = sprintf(
 				'<a href="%s">%s <span class="slms-admin-badge">#%d</span></a>',
-				esc_url( (string) get_edit_post_link( $assignment['id'], 'raw' ) ),
+				esc_url( $assignment['url'] ),
 				esc_html( $assignment['label'] ),
 				absint( $assignment['id'] )
 			);
@@ -508,6 +509,44 @@ final class SLMS_Post_Types {
 			'side',
 			'default'
 		);
+		if ( SLMS_PMPro::is_active() ) {
+			add_meta_box(
+				'slms_course_membership',
+				__( 'Membership Access', 'simple-lms' ),
+				array( self::class, 'membership_meta_box' ),
+				self::COURSE,
+				'side',
+				'default'
+			);
+		}
+	}
+
+	/**
+	 * Read-only summary of the PMPro levels that grant access to a course.
+	 *
+	 * @param \WP_Post $post Course post.
+	 * @return void
+	 */
+	public static function membership_meta_box( \WP_Post $post ): void {
+		$levels = SLMS_PMPro::levels_for_course( $post->ID );
+		if ( 'pmpro' !== (string) SLMS_Settings::get( 'access_method', 'native' ) ) {
+			echo '<p class="description">' . esc_html__( 'Access mode is not PMPro; these bindings are informational.', 'simple-lms' ) . '</p>';
+		}
+		if ( empty( $levels ) ) {
+			echo '<p>' . esc_html__( 'No PMPro levels grant access to this course yet.', 'simple-lms' ) . '</p>';
+			return;
+		}
+		echo '<ul style="margin:0;">';
+		foreach ( $levels as $level_id => $level ) {
+			printf(
+				'<li style="margin-bottom:8px;"><a href="%s">%s</a><br><span class="slms-admin-muted">%s</span></li>',
+				esc_url( SLMS_PMPro::level_edit_url( (int) $level_id ) ),
+				esc_html( (string) ( $level->name ?? __( 'Level', 'simple-lms' ) . ' #' . $level_id ) ),
+				esc_html( SLMS_PMPro::price_summary( $level ) )
+			);
+		}
+		echo '</ul>';
+		echo '<p class="description">' . esc_html__( 'Edit bindings on the PMPro level screen.', 'simple-lms' ) . '</p>';
 	}
 
 	/**
@@ -711,13 +750,24 @@ final class SLMS_Post_Types {
 			'boolean' => 'rest_sanitize_boolean',
 			default   => null,
 		};
+		// WordPress refuses to register array meta for REST unless the item schema is
+		// explicit: `show_in_rest => true` alone returns false and registers nothing.
+		$rest = $show_in_rest;
+		if ( $show_in_rest && 'array' === $type ) {
+			$rest = array(
+				'schema' => array(
+					'type'  => 'array',
+					'items' => array( 'type' => 'integer' ),
+				),
+			);
+		}
 		register_post_meta(
 			$post_type,
 			$key,
 			array(
 				'type'              => $type,
 				'single'            => true,
-				'show_in_rest'      => $show_in_rest,
+				'show_in_rest'      => $rest,
 				'sanitize_callback' => $sanitize_callback,
 				'auth_callback'     => static fn(): bool => current_user_can( 'edit_posts' ),
 			)
@@ -740,15 +790,17 @@ final class SLMS_Post_Types {
 	/**
 	 * Find products and membership levels mapped to a course.
 	 *
+	 * PMPro levels live in a custom table (not a post type), so they resolve
+	 * through the synchronized reverse lookup instead of a meta query.
+	 *
 	 * @param int $course_id Course post ID.
-	 * @return array<int,array{id:int,label:string}>
+	 * @return array<int,array{id:int,label:string,url:string}>
 	 */
 	private static function course_assignments( int $course_id ): array {
 		$assignments = array();
 		$queries     = array(
 			array( 'product', '_slms_course_id', __( 'Product', 'simple-lms' ) ),
 			array( 'product_variation', '_slms_course_id', __( 'Variation', 'simple-lms' ) ),
-			array( 'pmpro_membership_level', '_slms_course_ids', __( 'Membership level', 'simple-lms' ) ),
 		);
 		foreach ( $queries as list( $post_type, $meta_key, $label ) ) {
 			if ( ! post_type_exists( $post_type ) ) {
@@ -763,8 +815,8 @@ final class SLMS_Post_Types {
 					'meta_query'     => array(
 						array(
 							'key'     => $meta_key,
-							'value'   => 'array' === str_ends_with( $meta_key, 'ids' ) ? '"' . $course_id . '"' : $course_id,
-							'compare' => 'array' === str_ends_with( $meta_key, 'ids' ) ? 'LIKE' : '=',
+							'value'   => $course_id,
+							'compare' => '=',
 						),
 					),
 				)
@@ -773,8 +825,16 @@ final class SLMS_Post_Types {
 				$assignments[ (int) $id ] = array(
 					'id'    => (int) $id,
 					'label' => $label,
+					'url'   => (string) get_edit_post_link( (int) $id, 'raw' ),
 				);
 			}
+		}
+		foreach ( SLMS_PMPro::levels_for_course( $course_id ) as $level_id => $level ) {
+			$assignments[ 1000000 + (int) $level_id ] = array(
+				'id'    => (int) $level_id,
+				'label' => __( 'Membership level', 'simple-lms' ),
+				'url'   => SLMS_PMPro::level_edit_url( (int) $level_id ),
+			);
 		}
 		return array_values( $assignments );
 	}

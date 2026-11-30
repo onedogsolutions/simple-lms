@@ -67,6 +67,7 @@ function simple_lms_get_lesson_courses( int $lesson_id ): array {
 function simple_lms_init(): void {
 	SLMS_Post_Types::init();
 	SLMS_Access::init();
+	SLMS_PMPro::init();
 	SLMS_Gravity_Forms::init();
 	SLMS_Quizzes::init();
 	SLMS_Certificates::init();

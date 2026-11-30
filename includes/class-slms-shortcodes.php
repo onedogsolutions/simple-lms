@@ -267,6 +267,14 @@ final class SLMS_Shortcodes {
 				$url   = SLMS_Relationships::lesson_url( $lesson_id, $course->ID );
 				$label = __( 'Continue course', 'simple-lms' );
 			}
+		} elseif ( 'pmpro' === (string) SLMS_Settings::get( 'access_method', 'native' ) ) {
+			// Locked courses point straight at PMPro checkout (or the Levels
+			// page when several tiers grant access).
+			$checkout_url = SLMS_PMPro::checkout_url( $course->ID );
+			if ( '' !== $checkout_url ) {
+				$url   = $checkout_url;
+				$label = SLMS_PMPro::checkout_cta_label();
+			}
 		}
 
 		$output = '<article class="simple-lms-course-card">';
@@ -288,8 +296,13 @@ final class SLMS_Shortcodes {
 	 */
 	private static function purchased_courses(): string {
 		$course_ids = SLMS_Access::accessible_course_ids();
+		$billing    = '';
+		if ( 'pmpro' === (string) SLMS_Settings::get( 'access_method', 'native' ) && function_exists( 'pmpro_url' ) ) {
+			$billing = (string) pmpro_url( 'billing' );
+		}
 		if ( empty( $course_ids ) ) {
-			return '<p>' . esc_html__( 'No purchased courses yet.', 'simple-lms' ) . '</p>';
+			$output = '<p>' . esc_html__( 'No purchased courses yet.', 'simple-lms' ) . '</p>';
+			return $output . self::billing_link( $billing );
 		}
 
 		$output = '<div class="simple-lms-courses">';
@@ -300,6 +313,19 @@ final class SLMS_Shortcodes {
 			}
 		}
 
-		return $output . '</div>';
+		return $output . '</div>' . self::billing_link( $billing );
+	}
+
+	/**
+	 * Link to PMPro billing when PMPro drives course access.
+	 *
+	 * @param string $billing_url PMPro billing URL.
+	 * @return string
+	 */
+	private static function billing_link( string $billing_url ): string {
+		if ( '' === $billing_url ) {
+			return '';
+		}
+		return '<p class="simple-lms-account__billing"><a href="' . esc_url( $billing_url ) . '">' . esc_html__( 'Manage billing and orders', 'simple-lms' ) . '</a></p>';
 	}
 }

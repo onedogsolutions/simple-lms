@@ -307,3 +307,232 @@ Staging deployment (hash-verified ZIP `babf4605…71ea`, 422 files, 4,440,024 by
 ## Exact next task
 
 Cleanup and `SLMS` prefixing are complete locally and on staging (218 local assertions; staging runtime/E2E smoke passed; settings untouched in legacy mode). Local changes are uncommitted — commit when ready. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`), a real-browser wp-admin/Settings/Builder session check, shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule.
+
+## Phase 9 discovery — PMPro & GF registration (2026-11-30, read-only via Novamira)
+
+Three read-only `execute-php` audits against `staging.laseraesthetics.org` (no writes; scratch payloads under ignored `.novamira-phase9-*` files).
+
+### PMPro install state
+
+- **PMPro 3.9.3 is installed and ACTIVE** (supersedes the earlier "PMPro not active" observation). `pmpro-update-manager` also active. All PMPro 3.x APIs present (`pmpro_getAllLevels`, `pmpro_getMembershipLevelsForUser`, `get/update_pmpro_membership_level_meta`, `pmpro_changeMembershipLevel`, `pmpro_url`).
+- All PMPro tables exist (`pmpro_membership_levels`, `pmpro_groups`, `pmpro_membership_levels_groups`, `pmpro_membership_levelmeta`, `pmpro_discount_codes`, `pmpro_discount_codes_levels`, `pmpro_membership_orders`, `pmpro_subscriptions`).
+- **0 levels, 0 groups, 0 level-group rows, 0 `_slms_course_ids` levelmeta rows.** Fresh install.
+- Gateway option is **empty/unset**; `gateway_environment = sandbox`; currency USD. Stripe is bundled in PMPro 3.x core (no separate Stripe plugin; `gravityformsstripe` belongs to GF).
+- **No PMPro core pages configured**: every `pmpro_getOption('{slug}_page_id')` is empty and `pmpro_url('checkout'|'levels')` returns `''`. Pages must be generated and gateway configured before any checkout test (write actions — gated).
+
+### Gravity Forms registration form
+
+- **Form `2` "Registration"** is the checkout form: 2,106 entries, **1,762 Paid**. Form `1` Contact, `5` Certificate, `6` User Profile, `8` Professional Certification Exam have no pricing fields.
+- **Field `20` "Select Your Courses" is a CHECKBOX** (multi-course checkout in one submission). Choice values are legacy Pods course IDs. Field `29` "Pro Exam Status" (text, Pass/Fail) gates exam retake pricing. Field `31` "Join AALP" checkbox (input `31.1`) gates the association product.
+- All products are `singleproduct` with fixed `basePrice`; **no option/quantity/shipping fields, no calculated prices, no recurring feeds**. Stripe feed `1` ("AALP"): `transactionType = product`, `paymentAmount = form_total`, `api_mode = test` — **one-time payments only; no GF Stripe subscriptions to bridge**. Paid samples show `pi_…` payment intents.
+- User Registration feeds: `5` "New Student" (create, role subscriber, autoLogin) and `10` "Update Student" (update). Webhook feeds `15`/`16` post to a **production** FluentCRM endpoint — must not be touched.
+- Coupons live in **11 `gravityformscoupons` feeds** (no `gf_coupons` table). Samples: `FreeExam2020` (100%, ends 2026-12-31, 96 uses), `45offexamsonly` ($45 flat, 134 uses), `HalfOffClass` (50%, 3 uses). Coupon field `33`, total field `10`.
+
+### Pricing → course mapping (verified via `_legacy_post_id`)
+
+| GF field | Product | Price | CL (field 20 = legacy ID) | Native course |
+|---|---|---|---|---|
+| 21 | 10 Hours Laser Practitioner CE | $185.00 | 71 | 1863 |
+| 22 | 8 Hours Laser Hair Removal CE | $159.00 | 546 | 1864 |
+| 44 | 5 Hours Laser Practitioner CE | $120.00 | 1660 | 1872 |
+| 23 | Professional Certification Exam (3-Year) | $195.00 | 630 AND 29 ≠ Fail | 1865 |
+| 30 | Professional Certification Exam Retake | $97.50 | 630 AND 29 = Fail | 1865 (anomaly: runtime-conditional price) |
+| 24 | Laser Tattoo Removal | $50.00 | 680 | 1866 |
+| 25 | Business Mishaps in the Med Spa | $50.00 | 688 | 1867 |
+| 26 | HIPAA and Privacy in the Med Spa | $50.00 | 697 | 1868 |
+| 27 | Laser Safety Officer Training | $150.00 | 708 | 1869 |
+| 34 | Intense Pulse Light | $50.00 | 1189 | 1870 |
+| 43 | Laser Hair Removal Training | $95.00 | 1592 | 1871 |
+| 32 | Join AALP | $50.00 | field 31.1 checked | none (association membership) |
+
+All 10 native courses (1863–1872) carry `_legacy_post_id`; pilot courses 1899/1903 have none. The 27 `postmeta` `_slms_course_ids` rows are **lesson→course reverse lookups**, not PMPro residue.
+
+### Access state & backfill scope
+
+- `access_method = native`; 21 users hold non-empty `_slms_enrolled_courses`.
+- Batch 2 backfill scope: up to 1,762 paid entries → user resolution via `created_by`; no recurring subscriptions exist, so backfill is non-destructive level assignment only.
+
+### Decisions recorded
+
+- Level meta must be read/written via `get/update_pmpro_membership_level_meta` (PMPro levelmeta table). The current `SLMS_Access::pmpro_course_ids()` reads `get_post_meta( $level_id )` — **a bug to fix in Part A** (levels are not posts).
+- Multi-select Level Group (e.g. "Courses", `allow_multiple_selections = 1`) is required because field 20 allows multi-course checkout.
+- Exam retake ($97.50) is a separate level bound to course 1865, flagged for manual confirmation (conditional on exam status at registration time).
+- "Join AALP" maps to a course-less membership level in a single-select group decision pending approval; default proposal: separate group "Memberships".
+- Staging write gates still apply: PMPro page generation, gateway configuration, level import, backfill, and any `access_method` switch each require explicit approval.
+
+## Phase 9 implementation — PMPro integration & pricing migrator (2026-11-30, local only)
+
+Implemented locally and validated; **not deployed to staging**. No staging writes occurred beyond read-only audits.
+
+### Core plugin (`simple-lms`)
+
+- New `includes/class-slms-pmpro.php` (`SLMS_PMPro`), autoloaded and initialized from `simple_lms_init()`; every hook is gated on `function_exists('pmpro_getAllLevels')` so the class loads without PMPro.
+  - Level edit UI on `pmpro_membership_level_after_other_settings` (searchable course checklist, nonce `slms_pmpro_save_level`); saves through `pmpro_save_membership_level` into `update_pmpro_membership_level_meta( $level_id, '_slms_course_ids', … )`.
+  - Reverse lookup `_slms_pmpro_level_ids` on `slms_course` posts synchronized on level save/unbind and rebuilt on `pmpro_delete_membership_level`; registered as protected post meta.
+  - PMPro Levels list table gains a SimpleLMS Courses column (`pmpro_membership_levels_table_extra_cols_*`).
+  - `pmpro_after_all_membership_level_changes` diffs old vs. new level course unions and fires per-course `simple_lms_user_enrolled` / `simple_lms_user_unenrolled` with `source=pmpro` context; optional native mirroring via `pmpro_sync_native_enrollment` (default **false** — dynamic access recommended).
+  - Checkout CTAs: single-tier courses link `pmpro_url('checkout', '?pmpro_level={id}')`; multi-tier courses link the Levels page. Confirmation filter appends "Start Your Course" buttons (toggle `pmpro_show_course_links_on_confirmation`, default true). Account Purchase History and PMPro account bullets surface billing links in PMPro mode.
+- `SLMS_Access` fixes: PMPro bindings now read the **levelmeta table** via `SLMS_PMPro::level_course_ids()` (the old `get_post_meta( $level_id )` read was wrong — levels are not posts). Multi-level union confirmed through `pmpro_getMembershipLevelsForUser`. Manual comps unioned when `pmpro_allow_manual_enrollment_override` (default true). `enroll_user`/`unenroll_user` gained optional `$context` and `$fire_hooks` params; the bulk hook contract is unchanged for existing listeners.
+- `SLMS_Post_Types`: read-only **Membership Access** side box on course edits (levels, price summary, PMPro edit links); the Assigned Product/Level column now resolves PMPro levels through the reverse lookup instead of the nonexistent `pmpro_membership_level` post type.
+- Settings: four additive keys (`pmpro_sync_native_enrollment`, `pmpro_show_course_links_on_confirmation`, `pmpro_allow_manual_enrollment_override`, `pmpro_default_checkout_cta_label` = "Enroll Now"); existing keys untouched.
+- REST: `GET /settings` status adds `pmpro_active`, `pmpro_version`, `pmpro_level_count`, `pmpro_multi_select_group_ready`; meta adds `pmpro_levels`. New admin-only `GET /pmpro/levels` returns levels, groups, pricing, and bindings.
+- Admin UI: Integrations tab splits WooCommerce and a live **Paid Memberships Pro** card (version badge, linked-level count, multi-select readiness, single-selection-group warning banner, three toggles + CTA label field).
+
+### Migrator (`simple-lms-migrator`)
+
+- New `includes/class-pmpro-levels.php` (`SimpleLMS\Migrator\PMPro_Levels`) following the Read-Only Analysis → Dry Run → Confirmed Batches pattern:
+  - **Batch 0** `analyze()` — GF product/option fields, choice prices, conditional-logic course mapping via `_legacy_post_id`, subscription-feed cycle mapping, coupon feeds; emits manifest rows with idempotency keys `{form_id}:{field_id}:{choice_hash}`, anomalies (`runtime_conditional_price`, `zero_price`, `calculated_price`, `unmapped_product`, `option_field_addon`, `no_course_binding`), Markdown review table, and `plan_hash`.
+  - **Batch 1** `import_levels()` — confirmation `MIGRATE_PMPRO_LEVELS` + reviewed hash; ensures multi-select **Courses** group and single-select **Memberships** group; creates/updates levels via `PMPro_Membership_Level::save()`; idempotent by `_slms_migrated_gf_source` levelmeta; binds courses and calls `SLMS_PMPro::sync_course_level_reverse_lookup()`; flagged rows import only with explicit `approved` keys; optional GF coupon → `pmpro_discount_codes` import with per-level discounted pricing.
+  - **Batch 2** `analyze_backfill()` / `backfill()` — confirmation `BACKFILL_PMPRO` + `backfill_hash`; resolves paid entries (`Paid`/`Active`) by `created_by`, evaluates selector + exam-status conditions per entry, skips already-held levels, flags `sub_` recurring transactions and guest entries; assigns via `pmpro_changeMembershipLevel()` and records `_slms_migrated_gf_entry_id` user meta; batched by `limit`, idempotent.
+- REST: `POST /pmpro/analyze`, `/pmpro/import`, `/pmpro/backfill-analyze`, `/pmpro/backfill` under `simple-lms-migrator/v1` (manage_options). Admin UI gains a "PMPro levels" panel with the manifest review table, per-row approval checkboxes, coupon toggle, and both confirmation gates.
+- `Config::core_active()`/`setting()` now detect the renamed `SLMS_Settings` core (legacy `SimpleLMS\Settings` still supported) — the previous check was stale after the SLMS prefixing.
+
+### Validation
+
+- Core `php tests/run.php`: **280 assertions** (218 prior + 62 new) covering multi-level union, reverse-lookup sync/cleanup, lifecycle hook diffs (grant/revoke/covered-by-other-level), manual override toggle, checkout URL single/multi-tier, nonce-protected level saves, groups, REST surface, confirmation toggle, and settings sanitization.
+- Migrator `php tests/run.php`: **365 assertions** (301 prior + 64 new) covering Batch 0 read-only analysis, flagged-row gating, idempotent re-import, group assignment, coupon discount math, backfill dry-run dedupe/already-holds/unresolved entries, confirmed apply audit meta, and stale-hash rejection.
+- `npm run build` clean in both repos; PHP syntax checks pass for all changed files.
+
+### Staging Batch 0 (read-only, executed)
+
+The analyzer logic ran against live Form `2` via a read-only `execute-php` audit: **12 pricing rows, 11 course-bound, 2 requiring confirmation** (exam retake `2:30:c01153be3f55`, Join AALP `2:32:b70419d1e2d6`), 11 coupons, 0 existing migrated levels. Mappings match the discovery table exactly (fields 21/22/44/23/30/24/25/26/27/34/43 → courses 1863/1864/1872/1865/1865/1866/1867/1868/1869/1870/1871).
+
+### Staging deploy + configuration (executed, approved)
+
+Gate 1 — **deployed**. Hash-verified ZIP extraction over both plugin directories: core `slms-phase9-core.zip` (354 files, 4,392,925 bytes, sha256 `f41a61de…317c`), migrator `slms-phase9-migrator.zip` (33 files, 151,521 bytes, sha256 `61c931ae…463e`). `simple_lms_settings` byte-identical before/after (`settings_identical: true`, 24 keys, `access_method = native`). After the 65s OPcache window: `SLMS_PMPro` and `SimpleLMS\Migrator\PMPro_Levels` loaded, all 10 PMPro hooks registered at priority 10, 5 PMPro REST routes present.
+
+Gate 2 — **pages + gateway configured**. `pmpro_generatePages()` created pages 1906–1914 (account, billing, cancel, checkout, confirmation, invoice, levels, login-2, member_profile_edit). Checkout `https://staging.laseraesthetics.org/membership-checkout/`, levels `https://staging.laseraesthetics.org/membership-levels/`. `pmpro_gateway = stripe`, `pmpro_gateway_environment = sandbox`.
+
+**Blocked on user action:** the Stripe **publishable and secret keys are not set** in PMPro. No checkout E2E (gate 4) is possible until they are entered in PMPro → Settings → Payment Gateway. Keys must not be pasted into chat.
+
+### Core defect found on staging: array post meta never registers — FIXED
+
+A live probe proved `register_post_meta( 'slms_course', $key, [ 'type' => 'array', 'single' => true, 'show_in_rest' => true ] )` **returns false and does not register** on WordPress 7.1.5, while `show_in_rest => [ 'schema' => [ 'type' => 'array', 'items' => [ 'type' => 'integer' ] ] ]` returns true and registers. Consequently `$wp_meta_keys['post']['slms_course']` was missing every array-type meta: `_slms_lesson_ids`, `_lms_pmpro_levels`, `_slms_pmpro_level_ids` (and `_slms_course_ids` on lessons).
+
+Impact was limited to the REST meta surface and meta sanitization — `get_post_meta`/`update_post_meta` reads and writes were unaffected, so curriculum, bindings, and access all worked.
+
+**Fix:** `SLMS_Post_Types::register_meta()` now builds an explicit `show_in_rest` schema (`type: array`, `items: { type: integer }`) whenever an array meta is REST-exposed. All four affected keys are ID arrays, so integer items is correct for each. `_slms_quiz_questions` deliberately keeps `show_in_rest = false` and is untouched — answer keys must never leak through core REST meta. `SLMS_Access::register_meta()` uses `show_in_rest = false` and needed no change; the migrator registers no post meta.
+
+The test harness's `register_post_meta()` stub previously accepted anything, which is why the suite never caught this. It now **mirrors WordPress and refuses array meta with `show_in_rest === true` and no item schema**, and new assertions require an integer item schema on all four keys. Core suite: **288 assertions** (was 280).
+
+Redeployed as `slms-phase9c-core.zip` (359 files, 4,405,115 bytes, sha256 `89c2d743…ab5e`), hash-verified, `settings_identical: true`, 68s OPcache wait. Verified live: all four keys present in `$wp_meta_keys` with `items.type = integer`, quiz questions still unexposed, and data intact (course 1863 curriculum 22 lessons, reverse lookup `[1]`, 10 levels, 10 group attachments).
+
+### Gate 3 — Batch 1 imported (10 levels)
+
+**Correction to an earlier note in this file:** Batch 1 first appeared to be blocked by the remote PHP write path. That diagnosis was **wrong**. The generic `{"code":"internal_error"}` came from the **local CLI**, not the site: `internal_error` is the CLI's wrapper for an unexpected client-side JS exception, and the agent's workspace-only shell sandbox denied `chmod` on the CLI's profile-lock directory (`~/Library/Application Support/Novamira/State/locks`) → `EPERM`. The CLI died after OAuth discovery and before the ability request, so nothing was sent, nothing was journaled, and nothing changed. Read-only calls worked because they take no such lock, which mimicked a "writes are blocked" pattern. Proven by printing the swallowed `error.stack` from a workspace copy of the CLI and by a `fetch`-wrapping preload showing no run request was issued. Running the mutating call with the needed filesystem permission fixed it immediately. **No Novamira, server, or importer defect was involved.**
+
+With that resolved, Batch 1 ran against the reviewed plan hash `10d20a72…1420`: **10 levels created, 2 flagged rows skipped** (retake `2:30:c01153be3f55`, AALP `2:32:b70419d1e2d6`), **0 coupons** (still pending a separate decision).
+
+### Two real defects found by the live import (both fixed and redeployed)
+
+1. **Wrong column names on the level↔group link table.** PMPro 3.9.3's `wp_pmpro_membership_levels_groups` uses **`level`** and **`group`** (both reserved words, needing backticks), not `level_id`/`group_id`. The migrator's `attach_group()` and core's `SLMS_PMPro::group_for_level()` both used the wrong names, so every attach failed with `Unknown column 'level_id'` while the import still reported success. Fixed in `simple-lms-migrator/includes/class-pmpro-levels.php` and `simple-lms/includes/class-slms-pmpro.php`. **Both test harnesses had baked in the same wrong column names**, which is why 365/280 assertions passed — the fakes now mirror the real schema.
+2. **Stale PMPro level cache emptied the reverse lookup.** `pmpro_getAllLevels()` caches the level list per request, so `SLMS_PMPro::sync_course_level_reverse_lookup()` at the end of the import saw none of the levels just created and wrote no `_slms_pmpro_level_ids` meta. `import_levels()` now forces a refresh (`pmpro_getAllLevels( true, false, true )` — force is the **third** parameter) before syncing. Confirmed by running the sync alone in a fresh request, which produced all 10 mappings correctly.
+
+Redeployed as `slms-phase9b-core.zip` (359 files, 4,404,983 bytes, sha256 `11c9d720…74a4`) and `slms-phase9b-migrator.zip` (18 files, 136,420 bytes, sha256 `c6435fc7…7e4f4`), hash-verified server-side, `settings_identical: true`, 68s OPcache wait. Note `novamira/edit-file` refuses PHP paths outside `wp-content/novamira-sandbox/`, so in-place patching is not an option — package and extract.
+
+**Verified end state after the idempotent re-run** (0 created, 10 updated, same level IDs 1–10):
+
+- Groups: `Courses` id 1 `allow_multiple_selections = 1`, `Memberships` id 2 `= 0`.
+- All 10 levels attached to `Courses`; `group_for_level(1)` resolves the group; `multi_select_group_ready()` true.
+- Level→course bindings and `_slms_migrated_gf_source` idempotency keys present on all 10 levels.
+- Reverse lookup correct on every course: 1863→[1], 1864→[2], 1865→[4], 1866→[5], 1867→[6], 1868→[7], 1869→[8], 1870→[9], 1871→[10], 1872→[3].
+- Checkout CTAs resolve, e.g. `https://staging.laseraesthetics.org/membership-checkout/?pmpro_level=1`.
+- `GET /pmpro/levels`: active, 10 levels, 2 groups, multi-select ready.
+- `access_method` still **native** — no cutover performed.
+
+Local suites after the fixes: core **288 assertions**, migrator **365 assertions**, `php -l` clean.
+
+### Gate 5 — Batch 2 dry run reviewed (read-only, nothing assigned)
+
+A third real defect surfaced here. The first dry run reported **1,762 paid entries but 0 assignments**. Cause: Gravity Forms stores multi-input fields (the field-20 course checkbox, and product fields) **only under `{field}.{input}` keys** — `20.1` … `20.11` — and the entry array has **no `20` key at all**. `PMPro_Levels::entry_values()` read `$entry['20']`, so every selector rule failed and nothing matched. The migrator's test fixtures used a flat `'20' => serialize([...])` key that GF never produces, which is why the suite passed.
+
+**Fix:** `entry_values()` now also collects every `{field}.{n}` sub-input (numeric suffix only, so field `2` cannot match `20.1`), while still accepting the legacy single-key/serialized form. Fixtures were rewritten to the real GF shape, with one entry kept in the legacy form to prove backward compatibility. Migrator suite still **365 assertions**. Redeployed as `slms-phase9d-migrator.zip` (18 files, 136,590 bytes, sha256 `9b588566…3d6be`), hash-verified, 68s OPcache wait.
+
+**Dry-run results** (`plan_hash 10d20a72…1420`, `backfill_hash 0c5133cf…da69b`):
+
+| Metric | Value |
+|---|---|
+| Paid entries inspected | 1,762 |
+| Entries matched to a pricing row | **1,762 (100%, 0 unmatched)** |
+| User↔level assignments | 1,635 |
+| Needs assignment | 1,634 |
+| Already holds | 0 |
+| Level missing | 1 |
+| Guest / unresolved entries | 0 |
+| Recurring (`sub_`) transactions | 0 |
+| Distinct users | 1,397 |
+| Users needing **multiple** levels | **199** |
+
+Needs-assignment spread by level: L2 1,235 · L4 237 · L8 62 · L1 34 · L3 25 · L5 13 · L9 11 · L10 9 · L6 5 · L7 3.
+
+The single `level_missing` is expected and correct: user **396**, entry **6411**, row `2:30:c01153be3f55` "Professional Certification Exam (3-Year) Retake" — that level was deliberately not imported. It resolves only if the retake row is approved.
+
+The 199 multi-level users are the concrete justification for the multi-select `Courses` group: a single-select group would silently drop all but one of their courses.
+
+**No memberships were assigned.** `pmpro_changeMembershipLevel()` has not been called for any user; PMPro still holds zero user memberships. Applying requires the `BACKFILL_PMPRO` confirmation plus this `backfill_hash`, and is limit-batched (default 50).
+
+### Backfill side-effect pre-flight (read-only)
+
+Checked what an administrative level change actually triggers on this site before assigning anything:
+
+- **No email is sent.** The body of `pmpro_changeMembershipLevel()` (functions.php 1333–1560) contains no `wp_mail`/`PMProEmail` call; it fires only `pmpro_before_change_membership_level` and `pmpro_after_change_membership_level`. The only callbacks on the latter are PMPro report-transient purges and two WSAL audit-log sensors (`Paid_Memberships_Pro_Sensor::pmp_membership_assigned_to_user` / `…removed_from_user`). The `pmpro_email_templates_*` callbacks are registered on the `pmpro_email_templates` **filter** (template registry), not on any send path.
+- **No CRM automation.** FluentCRM (`fluentcampaign-pro`) and FluentSMTP are active, but neither registers a callback on any `pmpro*` hook, so a level change triggers no CRM sync or campaign.
+- Side effects that do occur: PMPro report transients are purged, and WSAL writes audit-log rows per assignment. Both are benign and expected.
+
+**Design gap found:** `pmpro_after_all_membership_level_changes` is fired **only** by `pmpro_do_action_after_all_membership_level_changes()`, which is hooked to **`template_redirect` at priority 2** and reads the per-request global `$pmpro_old_user_levels`. Consequently:
+
+- Front-end checkout does fire it, so `SLMS_PMPro::handle_level_changes()` works for real checkouts.
+- A backfill run through `pmpro_changeMembershipLevel()` in a REST/admin/CLI request has **no `template_redirect`**, so our lifecycle hook never fires and no `simple_lms_user_enrolled` hooks are emitted for backfilled users.
+
+This is harmless for the intended cutover because `access_method = pmpro` resolves access dynamically from level meta and `pmpro_sync_native_enrollment` defaults to **false**. It matters only if native mirroring is ever enabled: backfilled users would hold PMPro levels but no native enrollment rows. If mirroring is wanted, the backfill must mirror explicitly rather than rely on the lifecycle hook. **Not changed** — recorded as a known limitation.
+
+### Gate 5 — first confirmed backfill batch applied (50)
+
+Approved and executed with `BACKFILL_PMPRO` + `backfill_hash 0c5133cf…da69b`, `limit 50`. Result: `success: true`, **50 assignments applied**, 0 errors, `pending_total 1634` → `pending_remaining 1584`.
+
+Journal confirms the pre-flight: **`sent_emails: 0`, `held_emails: 0`**. Changed rows: `wp_pmpro_memberships_users` 50, `wp_wsal_metadata` 500 (audit-log sensors), `wp_usermeta` 46, `wp_options` 1.
+
+Verified end state:
+
+- 50 active membership rows across **45 distinct users** — five users received two levels, so the multi-select `Courses` group is demonstrably retaining multiple simultaneous levels.
+- 45 users carry `_slms_migrated_gf_entry_id` audit meta.
+- Active rows by level: L2 32 · L3 5 · L4 5 · L8 5 · L1 1 · L6 1 · L9 1.
+- **Multi-level union proven live:** user 670 holds levels `[2, 8]` and `SLMS_Access::pmpro_accessible_ids(670)` returns `[1864, 1869]`.
+- Audit trail correct: user 663 → entries `[6501, 2588]`; user 678 → `[6498, 2628]`.
+- **Idempotency proven:** re-running the dry run reports `needs_assignment 1584`, `already_holds 50`, and the **same `backfill_hash`** (the fingerprint covers assignments, not their status), so the reviewed hash stays valid for subsequent batches.
+- `access_method` still **native**. User 678 illustrates why the cutover is a separate gate: they now have PMPro access to course 1864 but `native_enrolled` is empty, so the live site still gates them by the native engine.
+
+Remaining: **1,584 assignments** across the rest of the 1,397 users, plus the 1 `level_missing` (retake, user 396) which stays unresolved until that row is approved.
+
+### Gate 5 — backfill COMPLETE (1,634 assignments, 1,397 users)
+
+After the reviewed 50-row pilot, the remaining batches were applied in 50-row steps with a per-batch success/error check and a 20s time guard per request. **33 batches, 0 failures, 0 emails sent or held throughout.**
+
+Final verified state — every figure matches the dry-run prediction exactly:
+
+| Metric | Predicted | Actual |
+|---|---|---|
+| Active membership rows | 1,634 | **1,634** |
+| Distinct users | 1,397 | **1,397** |
+| Users with audit meta | 1,397 | **1,397** |
+| Needs assignment (re-check) | 0 | **0** |
+| Already holds (re-check) | 1,634 | **1,634** |
+| Level missing | 1 | **1** |
+
+Active rows by level: L1 34 · L2 1,235 · L3 25 · L4 237 · L5 13 · L6 5 · L7 3 · L8 62 · L9 11 · L10 9 — identical to the predicted spread, summing to 1,634.
+
+Multi-level retention confirmed again: user 670 holds `[2, 8]` → `pmpro_accessible_ids` `[1864, 1869]`. **199 users hold more than one level**, matching the dry run exactly. Levels-per-user distribution: 1 level 1,198 users · 2 levels 164 · 3 levels 33 · 4 levels 1 · 5 levels 1.
+
+The only outstanding assignment is the `level_missing` retake row (user **396**, entry **6411**, `2:30:c01153be3f55`), which cannot resolve until that level is imported.
+
+`access_method` remains **native** — the backfill changed PMPro data only and did not alter how the live site gates content.
+
+### Pending approval gates
+
+1. ~~Deploy the updated core + migrator ZIPs to staging~~ — **done** (twice: initial deploy + defect-fix redeploy).
+2. ~~Generate PMPro core pages and configure the Stripe gateway (sandbox)~~ — **done**; Stripe API keys still missing (user action).
+3. ~~Run Batch 1 import for the 10 unflagged levels~~ — **done and verified**. Still pending: explicit decision on the retake and AALP rows, and on coupon import.
+4. End-to-end checkout test with a test user (multi-select retention, cancellation re-lock, confirmation buttons, shortcode smoke) — needs Stripe keys.
+5. ~~Batch 2 backfill~~ — **COMPLETE**: dry run reviewed, then all 1,634 assignments applied across 1,397 users in 33 verified 50-row batches, 0 errors, 0 emails. Re-check shows 0 pending. Only the retake row (user 396) remains unresolved, pending that level's import decision.
+6. Switch `access_method` to `pmpro` and retire the GF registration page only after separate cutover approval.
+7. ~~Fix array-meta `show_in_rest` schemas in core + redeploy~~ — **done and verified** (migrator registers no post meta, so no change needed there).

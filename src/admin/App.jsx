@@ -12,6 +12,8 @@ const TAB_FIELDS = {
   integrations: [
     'presto_video_placement', 'presto_auto_complete', 'tracking_enabled',
     'verification_page_id', 'verification_form_id', 'pdf_template_id', 'certificate_pdf_enabled',
+    'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation',
+    'pmpro_allow_manual_enrollment_override', 'pmpro_default_checkout_cta_label',
   ],
   advanced: [
     'enable_legacy_cpt_override', 'course_post_type', 'lesson_post_type',
@@ -202,6 +204,79 @@ function tabFromHash() {
   const hash = window.location.hash.replace('#', '');
   if (hash === 'curriculum' || hash === 'quizzes') return hash;
   return TABS.includes(hash) ? hash : 'general';
+}
+
+function PMProCard({ system, meta, formState, updateField }) {
+  const active = Boolean(system?.pmpro_active ?? system?.pmpro);
+  const levels = meta?.pmpro_levels || [];
+  const linkedLevels = levels.filter((level) => (level.course_ids || []).length > 0);
+  const singleSelectBound = linkedLevels.filter((level) => !level.group || Number(level.group.allow_multiple_selections) !== 1);
+
+  return (
+    <Card
+      title="Paid Memberships Pro"
+      badge={<StatusBadge active={active} activeLabel={system?.pmpro_version ? `Active · v${system.pmpro_version}` : 'Active'} />}
+    >
+      {!active ? (
+        <p className="text-sm text-slate-500">PMPro is not active. Install Paid Memberships Pro 3.x to sell course access through membership levels.</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-3 text-xs text-slate-600">
+            <span className="rounded-full bg-slate-100 px-3 py-1.5 ring-1 ring-slate-200">{system?.pmpro_level_count ?? levels.length} levels</span>
+            <span className="rounded-full bg-slate-100 px-3 py-1.5 ring-1 ring-slate-200">{linkedLevels.length} linked to courses</span>
+            <span className={`rounded-full px-3 py-1.5 ring-1 ${system?.pmpro_multi_select_group_ready ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-amber-50 text-amber-800 ring-amber-200'}`}>
+              {system?.pmpro_multi_select_group_ready ? 'Multi-select group ready' : 'No multi-select group'}
+            </span>
+          </div>
+          {singleSelectBound.length > 0 && (
+            <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <strong className="font-semibold">Single-selection level group.</strong>{' '}
+              {singleSelectBound.length} course-bound level{singleSelectBound.length > 1 ? 's are' : ' is'} not in a multi-select group
+              ({singleSelectBound.map((level) => level.name || `#${level.id}`).join(', ')}).
+              Buying a second course would cancel the first membership. Move course levels into a group with “Allow multiple selections”.
+            </div>
+          )}
+          {linkedLevels.length > 0 && (
+            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {linkedLevels.map((level) => (
+                <li key={level.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                  <span className="font-medium text-slate-800">{level.name || `Level #${level.id}`}</span>
+                  <span className="text-xs text-slate-500">
+                    {Number(level.initial_payment).toFixed(2)} USD · {level.course_ids.length} course{level.course_ids.length > 1 ? 's' : ''}
+                    {level.group ? ` · ${level.group.name}` : ' · no group'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid gap-4 md:grid-cols-2">
+            <Toggle
+              label="Mirror checkout into native enrollment"
+              hint="Off (recommended): access stays dynamic via live PMPro status, so expirations and cancellations revoke access automatically."
+              checked={formState.pmpro_sync_native_enrollment}
+              onChange={(value) => updateField('pmpro_sync_native_enrollment', value)}
+            />
+            <Toggle
+              label="Course links on confirmation"
+              hint="Append Start Your Course buttons to the PMPro checkout confirmation page."
+              checked={formState.pmpro_show_course_links_on_confirmation}
+              onChange={(value) => updateField('pmpro_show_course_links_on_confirmation', value)}
+            />
+            <Toggle
+              label="Allow manual enrollment overrides"
+              hint="Admins can grant comp access through native enrollment even while PMPro drives access."
+              checked={formState.pmpro_allow_manual_enrollment_override}
+              onChange={(value) => updateField('pmpro_allow_manual_enrollment_override', value)}
+            />
+            <Field label="Checkout CTA Label" hint="Button text on locked course cards that link to PMPro checkout.">
+              <TextInput value={formState.pmpro_default_checkout_cta_label} onChange={(value) => updateField('pmpro_default_checkout_cta_label', value)} />
+            </Field>
+          </div>
+          <p className="text-xs text-slate-500">Membership level meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.pmpro_course_meta}</code></p>
+        </>
+      )}
+    </Card>
+  );
 }
 
 export default function App() {
@@ -527,24 +602,17 @@ export default function App() {
                 onChange={(value) => updateField('certificate_pdf_enabled', value)}
               />
 
-              <Card title="WooCommerce / PMPro">
-                <div className="grid gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-medium text-slate-700">WooCommerce adapter</span>
-                      <StatusBadge active={Boolean(system?.woocommerce)} />
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">Product / variation meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.woocommerce_course_meta}</code></p>
+              <Card title="WooCommerce">
+                <div className="rounded-xl border border-slate-200 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-slate-700">WooCommerce adapter</span>
+                    <StatusBadge active={Boolean(system?.woocommerce)} />
                   </div>
-                  <div className="rounded-xl border border-slate-200 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-medium text-slate-700">PMPro adapter</span>
-                      <StatusBadge active={Boolean(system?.pmpro)} />
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">Membership level meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.pmpro_course_meta}</code></p>
-                  </div>
+                  <p className="mt-2 text-xs text-slate-500">Product / variation meta key: <code className="rounded bg-slate-100 px-1.5 py-0.5">{formState.woocommerce_course_meta}</code></p>
                 </div>
               </Card>
+
+              <PMProCard system={system} meta={meta} formState={formState} updateField={updateField} />
             </div>
           )}
 
