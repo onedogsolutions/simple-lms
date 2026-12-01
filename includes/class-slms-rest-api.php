@@ -176,6 +176,66 @@ final class SLMS_REST_API {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/certificates',
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( self::class, 'certificate_templates' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/certificates/(?P<id>\d+)',
+			array(
+				array(
+					'methods'             => \WP_REST_Server::READABLE,
+					'callback'            => array( self::class, 'get_certificate_template' ),
+					'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+					'args'                => array(
+						'id' => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					),
+				),
+				array(
+					'methods'             => \WP_REST_Server::CREATABLE,
+					'callback'            => array( self::class, 'update_certificate_template' ),
+					'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+					'args'                => array(
+						'id' => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/certificates/(?P<id>\d+)/preview',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( self::class, 'preview_certificate' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+				'args'                => array(
+					'id'     => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					'format' => array( 'type' => 'string', 'default' => 'html', 'sanitize_callback' => 'sanitize_key' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
+			'/me/state',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( self::class, 'update_student_state' ),
+				'permission_callback' => static fn(): bool => is_user_logged_in(),
+				'args'                => array(
+					'state' => array( 'type' => 'string', 'required' => true, 'sanitize_callback' => 'sanitize_text_field' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/pmpro/levels',
 			array(
 				'methods'             => \WP_REST_Server::READABLE,
@@ -540,6 +600,270 @@ final class SLMS_REST_API {
 
 		SLMS_Certificates::stream( $code );
 		return new \WP_Error( 'simple_lms_certificate_stream_failed', __( 'The certificate could not be streamed.', 'simple-lms' ), array( 'status' => 500 ) );
+	}
+
+	/**
+	 * List certificate templates for the Visual Certificate Builder.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public static function certificate_templates(): \WP_REST_Response {
+		$posts   = get_posts(
+			array(
+				'post_type'      => SLMS_Post_Types::CERTIFICATE,
+				'post_status'    => array( 'publish', 'draft', 'pending', 'private' ),
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+		$default = absint( SLMS_Settings::get( 'default_certificate_template_id', 0 ) );
+		$items   = array_map(
+			static function ( \WP_Post $post ) use ( $default ): array {
+				$design    = SLMS_Certificate_Renderer::design_for( $post->ID );
+				$overrides = 0;
+				foreach ( $design['blocks'] as $block ) {
+					if ( 'state_text' === $block['type'] ) {
+						$overrides += count( $block['state_overrides'] ?? array() );
+					}
+				}
+				return array(
+					'id'                   => $post->ID,
+					'title'                => get_the_title( $post ),
+					'status'               => $post->post_status,
+					'bound_course_ids'     => self::courses_bound_to_template( $post->ID ),
+					'is_default'           => $default === $post->ID,
+					'state_override_count' => $overrides,
+					'modified'             => $post->post_modified,
+				);
+			},
+			$posts
+		);
+		return new \WP_REST_Response( array( 'certificates' => $items ), 200 );
+	}
+
+	/**
+	 * Get one template with the full builder metadata (id 0 = new draft).
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function get_certificate_template( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$template_id = absint( $request->get_param( 'id' ) );
+		if ( $template_id > 0 && SLMS_Post_Types::CERTIFICATE !== get_post_type( $template_id ) ) {
+			return new \WP_Error( 'simple_lms_certificate_missing', __( 'The certificate template was not found.', 'simple-lms' ), array( 'status' => 404 ) );
+		}
+
+		$courses = get_posts(
+			array(
+				'post_type'      => SLMS_Post_Types::COURSE,
+				'post_status'    => 'publish',
+				'posts_per_page' => 200,
+				'orderby'        => array( 'title' => 'ASC' ),
+			)
+		);
+
+		$states = array();
+		foreach ( SLMS_Certificate_Renderer::states() as $code => $name ) {
+			$states[] = array( 'code' => $code, 'name' => $name );
+		}
+		$merge_tags = array();
+		foreach ( SLMS_Certificate_Renderer::merge_tags() as $tag => $label ) {
+			$merge_tags[] = array( 'tag' => $tag, 'label' => $label );
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'id'               => $template_id,
+				'title'            => $template_id > 0 ? get_the_title( $template_id ) : '',
+				'design'           => SLMS_Certificate_Renderer::design_for( $template_id ),
+				'bound_course_ids' => $template_id > 0 ? self::courses_bound_to_template( $template_id ) : array(),
+				'is_default'       => $template_id > 0 && absint( SLMS_Settings::get( 'default_certificate_template_id', 0 ) ) === $template_id,
+				'schema_version'   => SLMS_Certificate_Renderer::SCHEMA_VERSION,
+				'merge_tags'       => $merge_tags,
+				'states'           => $states,
+				'fonts'            => SLMS_Certificate_Renderer::available_fonts(),
+				'courses'          => array_map(
+					static fn( \WP_Post $course ): array => array(
+						'id'    => $course->ID,
+						'title' => get_the_title( $course ),
+					),
+					$courses
+				),
+				'presets'          => SLMS_Certificate_Renderer::presets(),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Create (id 0) or update a certificate template and its course bindings.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function update_certificate_template( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$template_id = absint( $request->get_param( 'id' ) );
+		$params      = (array) $request->get_params();
+
+		if ( $template_id < 1 ) {
+			$title = sanitize_text_field( (string) ( $params['title'] ?? '' ) );
+			if ( '' === $title ) {
+				return new \WP_Error( 'simple_lms_certificate_title_required', __( 'A certificate title is required.', 'simple-lms' ), array( 'status' => 400 ) );
+			}
+			$template_id = wp_insert_post(
+				array(
+					'post_type'   => SLMS_Post_Types::CERTIFICATE,
+					'post_status' => 'publish',
+					'post_title'  => $title,
+				),
+				true
+			);
+			if ( $template_id instanceof \WP_Error ) {
+				return $template_id;
+			}
+		} elseif ( SLMS_Post_Types::CERTIFICATE !== get_post_type( $template_id ) ) {
+			return new \WP_Error( 'simple_lms_certificate_missing', __( 'The certificate template was not found.', 'simple-lms' ), array( 'status' => 404 ) );
+		} elseif ( isset( $params['title'] ) ) {
+			wp_update_post(
+				array(
+					'ID'         => $template_id,
+					'post_title' => sanitize_text_field( (string) $params['title'] ),
+				)
+			);
+		}
+
+		if ( isset( $params['design'] ) ) {
+			$design = SLMS_Certificate_Renderer::sanitize_design( $params['design'] );
+			update_post_meta( $template_id, SLMS_Certificate_Renderer::DESIGN_META, $design );
+			update_post_meta( $template_id, SLMS_Certificate_Renderer::VERSION_META, SLMS_Certificate_Renderer::SCHEMA_VERSION );
+		}
+
+		if ( isset( $params['bound_course_ids'] ) && is_array( $params['bound_course_ids'] ) ) {
+			$bound = array_map( 'absint', $params['bound_course_ids'] );
+			foreach ( get_posts( array( 'post_type' => SLMS_Post_Types::COURSE, 'post_status' => array( 'publish', 'draft', 'pending', 'private' ), 'posts_per_page' => 200 ) ) as $course ) {
+				$current = absint( get_post_meta( $course->ID, SLMS_Certificates::TEMPLATE_META, true ) );
+				if ( in_array( $course->ID, $bound, true ) ) {
+					update_post_meta( $course->ID, SLMS_Certificates::TEMPLATE_META, $template_id );
+				} elseif ( $current === $template_id ) {
+					update_post_meta( $course->ID, SLMS_Certificates::TEMPLATE_META, 0 );
+				}
+			}
+		}
+
+		if ( array_key_exists( 'is_default', $params ) ) {
+			$is_default = rest_sanitize_boolean( $params['is_default'] );
+			$current    = absint( SLMS_Settings::get( 'default_certificate_template_id', 0 ) );
+			if ( $is_default && $current !== $template_id ) {
+				SLMS_Settings::update( array( 'default_certificate_template_id' => $template_id ) );
+			} elseif ( ! $is_default && $current === $template_id ) {
+				SLMS_Settings::update( array( 'default_certificate_template_id' => 0 ) );
+			}
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'success'          => true,
+				'id'               => $template_id,
+				'title'            => get_the_title( $template_id ),
+				'design'           => SLMS_Certificate_Renderer::design_for( $template_id ),
+				'bound_course_ids' => self::courses_bound_to_template( $template_id ),
+				'is_default'       => absint( SLMS_Settings::get( 'default_certificate_template_id', 0 ) ) === $template_id,
+			),
+			200
+		);
+	}
+
+	/**
+	 * Live preview of an unsaved design draft with a simulated learner context.
+	 *
+	 * `?format=html` returns the compiled document plus the matched variant
+	 * trace; `?format=pdf` returns a watermarked PREVIEW PDF as base64.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function preview_certificate( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$template_id = absint( $request->get_param( 'id' ) );
+		$params      = (array) $request->get_params();
+		$design      = isset( $params['design'] )
+			? SLMS_Certificate_Renderer::sanitize_design( $params['design'] )
+			: SLMS_Certificate_Renderer::design_for( $template_id );
+
+		$preview   = is_array( $params['preview_context'] ?? null ) ? $params['preview_context'] : array();
+		$course_id = absint( $preview['course_id'] ?? 0 );
+		$context   = SLMS_Certificate_Renderer::build_context(
+			$course_id,
+			get_current_user_id(),
+			array(
+				'student_name'     => sanitize_text_field( (string) ( $preview['student_name'] ?? __( 'Sample Student', 'simple-lms' ) ) ),
+				'student_state'    => (string) ( $preview['student_state'] ?? '' ),
+				'completion_date'  => (string) ( $preview['completion_date'] ?? current_time( 'mysql' ) ),
+				'certificate_code' => 'preview-0000-0000-000000000000',
+			)
+		);
+		if ( $course_id < 1 ) {
+			$context['course_title'] = __( 'Sample Course', 'simple-lms' );
+		}
+
+		$compiled = SLMS_Certificate_Renderer::render_html( $design, $context );
+		$payload  = array(
+			'matched_state'     => $compiled['matched_state'],
+			'matched_overrides' => $compiled['matched_overrides'],
+			'variant'           => empty( $compiled['matched_overrides'] )
+				? __( 'Base Certificate', 'simple-lms' )
+				: implode( ', ', $compiled['matched_overrides'] ),
+		);
+
+		if ( 'pdf' === (string) $request->get_param( 'format' ) ) {
+			$pdf = SLMS_Certificates::render_preview_pdf( $design, $context );
+			if ( null === $pdf ) {
+				return new \WP_Error( 'simple_lms_preview_pdf_unavailable', __( 'PDF rendering is unavailable; use the HTML preview.', 'simple-lms' ), array( 'status' => 503 ) );
+			}
+			$payload['pdf_base64'] = base64_encode( $pdf );
+			return new \WP_REST_Response( $payload, 200 );
+		}
+
+		$payload['html'] = $compiled['html'];
+		return new \WP_REST_Response( $payload, 200 );
+	}
+
+	/**
+	 * Confirm or correct the learner's compliance state before issuance.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function update_student_state( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$raw   = (string) $request->get_param( 'state' );
+		$state = SLMS_Certificate_Renderer::normalize_state( $raw );
+		if ( '' === $state ) {
+			return new \WP_Error( 'simple_lms_invalid_state', __( 'Select a valid US state.', 'simple-lms' ), array( 'status' => 400 ) );
+		}
+		update_user_meta( get_current_user_id(), SLMS_Certificate_Renderer::STATE_META, $state );
+		return new \WP_REST_Response(
+			array(
+				'success'            => true,
+				'student_state'      => $state,
+				'student_state_name' => SLMS_Certificate_Renderer::states()[ $state ] ?? '',
+			),
+			200
+		);
+	}
+
+	/**
+	 * Resolve the courses bound to a certificate template.
+	 *
+	 * @param int $template_id Template post ID.
+	 * @return int[]
+	 */
+	private static function courses_bound_to_template( int $template_id ): array {
+		$bound = array();
+		foreach ( get_posts( array( 'post_type' => SLMS_Post_Types::COURSE, 'post_status' => array( 'publish', 'draft', 'pending', 'private' ), 'posts_per_page' => 200 ) ) as $course ) {
+			if ( absint( get_post_meta( $course->ID, SLMS_Certificates::TEMPLATE_META, true ) ) === $template_id ) {
+				$bound[] = $course->ID;
+			}
+		}
+		return $bound;
 	}
 
 	/**

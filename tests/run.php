@@ -24,7 +24,8 @@ namespace {
 			public string $post_title = '',
 			public string $post_content = '',
 			public string $post_excerpt = '',
-			public int $menu_order = 0
+			public int $menu_order = 0,
+			public string $post_modified = '2026-11-26 12:00:00'
 		) {
 		}
 	}
@@ -142,6 +143,45 @@ namespace {
 	}
 	function wp_kses_post( string $html ): string {
 		return $html;
+	}
+	function wp_kses( string $html, array $allowed ): string {
+		// Mirrors wp_kses for attribute-free allowlists: unknown tags are
+		// removed entirely and allowed tags lose all attributes.
+		return (string) preg_replace_callback(
+			'/<\/?([a-z0-9]+)(?:\s[^>]*)?\/?>/i',
+			static function ( array $matches ) use ( $allowed ): string {
+				$tag = strtolower( $matches[1] );
+				if ( ! isset( $allowed[ $tag ] ) ) {
+					return '';
+				}
+				$closing = str_starts_with( $matches[0], '</' );
+				return $closing ? '</' . $tag . '>' : '<' . $tag . '>';
+			},
+			$html
+		);
+	}
+	function wp_strip_all_tags( string $text ): string {
+		return trim( strip_tags( $text ) );
+	}
+	function sanitize_hex_color( string $color ): ?string {
+		if ( '' === $color ) {
+			return '';
+		}
+		return preg_match( '/^#([A-Fa-f0-9]{3}){1,2}$/', $color ) ? $color : null;
+	}
+	function get_attached_file( int $attachment_id ): string|false {
+		return $GLOBALS['slms_attached_files'][ $attachment_id ] ?? false;
+	}
+	function add_menu_page( string $page_title, string $menu_title, string $capability, string $slug, ?callable $callback = null, string $icon = '', int $position = 0 ): string {
+		$GLOBALS['slms_menu_pages'][ $slug ] = $callback;
+		return 'toplevel_page_' . $slug;
+	}
+	function add_submenu_page( string $parent, string $page_title, string $menu_title, string $capability, string $slug, ?callable $callback = null ): string {
+		$GLOBALS['slms_submenu_pages'][ $slug ] = $callback;
+		return $parent . '_page_' . $slug;
+	}
+	function wp_enqueue_media(): void {
+		$GLOBALS['slms_media_enqueued'] = true;
 	}
 	function number_format_i18n( int $number ): string {
 		return (string) $number;
@@ -516,6 +556,7 @@ namespace {
 	require_once dirname( __DIR__ ) . '/includes/class-slms-providers.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-verification.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-quizzes.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-certificate-renderer.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-certificates.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-gravity-forms.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-rest-api.php';
@@ -1165,6 +1206,217 @@ namespace {
 	SLMS_Settings::update( array( 'access_method' => 'native' ) );
 	SLMS_Access::flush_cache();
 	$GLOBALS['slms_pmpro_user_levels'] = array();
+
+	// ---- Phase 10A: state normalization ----
+	same( 'GA', SLMS_Certificate_Renderer::normalize_state( 'Georgia' ), 'Full state names should normalize.' );
+	same( 'GA', SLMS_Certificate_Renderer::normalize_state( 'ga' ), 'Lowercase codes should normalize.' );
+	same( 'GA', SLMS_Certificate_Renderer::normalize_state( ' GA ' ), 'Whitespace should be trimmed.' );
+	same( 'TX', SLMS_Certificate_Renderer::normalize_state( 'texas' ), 'Legacy lowercase full names should normalize.' );
+	same( 'NC', SLMS_Certificate_Renderer::normalize_state( 'North Carolina' ), 'Multi-word state names should normalize.' );
+	same( '', SLMS_Certificate_Renderer::normalize_state( 'Madison' ), 'Unknown values must fall back to the Base Certificate.' );
+	same( '', SLMS_Certificate_Renderer::normalize_state( '' ), 'Empty state input should stay empty.' );
+
+	// ---- Phase 10A: design sanitization ----
+	$raw_design = SLMS_Certificate_Renderer::default_design();
+	$raw_design['page']['size'] = 'tabloid';
+	$raw_design['page']['margins']['top'] = 9999;
+	$raw_design['page']['border_color'] = 'javascript:alert(1)';
+	$raw_design['blocks'][] = array( 'id' => 'evil', 'type' => 'script', 'text' => '<script>alert(1)</script>' );
+	$raw_design['blocks'][1]['text'] = 'Title <script>alert(1)</script><b onclick="x">bold</b>';
+	$clean_design = SLMS_Certificate_Renderer::sanitize_design( $raw_design );
+	same( 'letter', $clean_design['page']['size'], 'Unknown paper sizes should fall back to letter.' );
+	same( 200, $clean_design['page']['margins']['top'], 'Margins should clamp to 200pt.' );
+	same( '#1e293b', $clean_design['page']['border_color'], 'Invalid colors should fall back to the default.' );
+	check( ! in_array( 'script', array_column( $clean_design['blocks'], 'type' ), true ), 'Unknown block types must be dropped.' );
+	check( ! str_contains( $clean_design['blocks'][1]['text'], '<script>' ), 'Script tags must be stripped from visual text.' );
+	check( str_contains( $clean_design['blocks'][1]['text'], '<b>' ) && ! str_contains( $clean_design['blocks'][1]['text'], 'onclick' ), 'Allowlisted bold survives without attributes.' );
+	same( '<b>ok</b>', SLMS_Certificate_Renderer::sanitize_text( '<b class="x">ok</b><iframe src="x"></iframe>' ), 'The visual allowlist keeps b/strong/i/em/br only.' );
+
+	// ---- Phase 10A: Base vs. State Override resolution ----
+	$presets = SLMS_Certificate_Renderer::presets();
+	$ten_preset = null;
+	foreach ( $presets as $preset ) {
+		if ( 'laser-aesthetics-ten' === $preset['id'] ) {
+			$ten_preset = $preset['design'];
+		}
+	}
+	check( null !== $ten_preset, 'The Laser Aesthetics 10-hour preset should exist.' );
+	$base_context = SLMS_Certificate_Renderer::build_context( 1, 1, array( 'student_name' => 'Jane Doe', 'student_state' => 'MN' ) );
+	$mn = SLMS_Certificate_Renderer::render_html( $ten_preset, $base_context );
+	$ga = SLMS_Certificate_Renderer::render_html( $ten_preset, array_merge( $base_context, array( 'student_state' => 'GA', 'student_state_name' => 'Georgia' ) ) );
+	$tx = SLMS_Certificate_Renderer::render_html( $ten_preset, array_merge( $base_context, array( 'student_state' => 'TX', 'student_state_name' => 'Texas' ) ) );
+	$nc = SLMS_Certificate_Renderer::render_html( $ten_preset, array_merge( $base_context, array( 'student_state' => 'NC', 'student_state_name' => 'North Carolina' ) ) );
+	same( $mn['html'], $ga['html'], 'MN and GA must receive identical Base Certificate output.' );
+	check( str_contains( $mn['html'], 'meet or exceed national standards' ), 'Base states should render the base verbiage.' );
+	check( str_contains( $tx['html'], '16 Texas Administrative Code 118.35' ), 'TX should render the Texas compliance line.' );
+	check( str_contains( $nc['html'], 'North Carolina General Statues' ), 'NC should render the North Carolina compliance line.' );
+	check( ! str_contains( $mn['html'], '16 Texas Administrative Code' ), 'Base output must not contain override text.' );
+	same( array(), $mn['matched_overrides'], 'Base matches should report no overrides.' );
+	same( array( 'Texas (TX)' ), $tx['matched_overrides'], 'The preview trace should name the matched override.' );
+	same( 'TX', $tx['matched_state'], 'The matched state should be normalized.' );
+	check( str_contains( $mn['html'], 'ten (10) hours of continuing education' ), 'The AALP base line must match the live config wording verbatim (word + numeral).' );
+	check( str_contains( $tx['html'], 'ten (10) hours of continuing education as required by 16 Texas' ), 'The TX override must keep the verbatim hour wording.' );
+	check( str_contains( $mn['html'], 'slms-cert-recipient" style="text-transform: uppercase;' ), 'The AALP recipient name must render uppercase like the source h3.' );
+
+	// Empty base_text omission: no wrapper markup or gap for non-override states.
+	$empty_base = SLMS_Certificate_Renderer::default_design();
+	$empty_base['blocks'][3]['state_overrides'] = array(
+		array( 'id' => 'ovr_tx', 'label' => 'Texas', 'states' => array( 'TX' ), 'text' => 'Texas extra line' ),
+	);
+	$mn_empty = SLMS_Certificate_Renderer::render_html( $empty_base, $base_context );
+	$tx_empty = SLMS_Certificate_Renderer::render_html( $empty_base, array_merge( $base_context, array( 'student_state' => 'TX' ) ) );
+	check( ! str_contains( $mn_empty['html'], 'slms-cert-state-text' ), 'Empty base_text must emit zero wrapper markup.' );
+	check( str_contains( $tx_empty['html'], 'Texas extra line' ), 'Override states should still render their lines.' );
+
+	// Per-block states filter.
+	$filtered = SLMS_Certificate_Renderer::default_design();
+	$filtered['blocks'][] = array( 'id' => 'ga_seal', 'type' => 'text', 'text' => 'Georgia seal line', 'font_size_pt' => 10, 'align' => 'center', 'states' => array( 'GA' ) );
+	$ga_filtered = SLMS_Certificate_Renderer::render_html( $filtered, array_merge( $base_context, array( 'student_state' => 'GA' ) ) );
+	$mn_filtered = SLMS_Certificate_Renderer::render_html( $filtered, $base_context );
+	check( str_contains( $ga_filtered['html'], 'Georgia seal line' ), 'State-filtered blocks should render for their state.' );
+	check( ! str_contains( $mn_filtered['html'], 'Georgia seal line' ), 'State-filtered blocks must hide for other states.' );
+
+	// Merge-tag escaping and visual formatting.
+	$evil_context = array_merge( $base_context, array( 'student_name' => '<script>alert(1)</script>' ) );
+	$evil = SLMS_Certificate_Renderer::render_html( $ten_preset, $evil_context );
+	check( ! str_contains( $evil['html'], '<script>alert(1)</script>' ), 'Merge-tag values must be HTML-escaped.' );
+	check( str_contains( $evil['html'], '&lt;script&gt;' ), 'Escaped merge values should render as text.' );
+	$formatted = SLMS_Certificate_Renderer::format_text( '**bold** and *italic* and {student_name}', array( 'student_name' => 'Jane' ) );
+	check( str_contains( $formatted, '<strong>bold</strong>' ) && str_contains( $formatted, '<em>italic</em>' ) && str_contains( $formatted, 'Jane' ), 'Visual formatting markers should compile.' );
+
+	// Backgrounds render as a full-page <img> (Dompdf skips SVG CSS backgrounds).
+	$bg_design = SLMS_Certificate_Renderer::sanitize_design( array_replace_recursive( $ten_preset, array( 'page' => array( 'background_attachment_id' => 9 ) ) ) );
+	$bg_html = SLMS_Certificate_Renderer::render_html( $bg_design, $base_context )['html'];
+	check( str_contains( $bg_html, 'slms-cert-bg' ) && str_contains( $bg_html, 'attachment-9.png' ), 'Background attachments should render as a positioned image.' );
+	check( ! str_contains( $bg_html, 'background-image' ), 'SVG-unsafe CSS background-image must not be used.' );
+
+	// ---- Phase 10A: student state resolution ----
+	update_user_meta( 70, 'pmpro_bstate', 'georgia' );
+	same( 'GA', SLMS_Certificate_Renderer::student_state( 70 ), 'PMPro billing state should be the fallback source.' );
+	update_user_meta( 70, SLMS_Certificate_Renderer::STATE_META, 'TX' );
+	same( 'TX', SLMS_Certificate_Renderer::student_state( 70 ), 'The confirmed state meta must win over PMPro billing.' );
+	$state_response = SLMS_REST_API::update_student_state( new WP_REST_Request( array( 'state' => 'north carolina' ) ) );
+	same( 'NC', $state_response->data['student_state'], 'The state endpoint should normalize full names.' );
+	same( 'NC', get_user_meta( 1, SLMS_Certificate_Renderer::STATE_META, true ), 'The confirmed state should persist to user meta.' );
+	$bad_state = SLMS_REST_API::update_student_state( new WP_REST_Request( array( 'state' => 'Atlantis' ) ) );
+	check( $bad_state instanceof WP_Error && 400 === $bad_state->data['status'], 'Invalid states must be rejected.' );
+
+	// ---- Phase 10A: frozen issuance snapshot ----
+	SLMS_Settings::update( array( 'enable_native_certificates' => true, 'certificate_provider' => 'native_certificate' ) );
+	slms_post( 40, 'slms_course', 'Phase 10A CE Course' );
+	slms_post( 41, 'slms_certificate', 'Phase 10A Template' );
+	update_post_meta( 40, '_slms_certificate_id', 41 );
+	update_post_meta( 40, SLMS_Certificate_Renderer::CREDIT_META, '10' );
+	update_post_meta( 41, SLMS_Certificate_Renderer::DESIGN_META, $ten_preset );
+	$GLOBALS['slms_users'][71] = array( 'first_name' => 'Tina', 'last_name' => 'Texas' );
+	update_user_meta( 71, SLMS_Certificate_Renderer::STATE_META, 'TX' );
+	$issued = SLMS_Certificates::issue( 40, 71 );
+	check( null !== $issued, 'Design-backed issuance should succeed.' );
+	same( 'TX', $issued['student_state'], 'Issuance should freeze the resolved state.' );
+	same( '10', $issued['course_credit_hours'], 'Issuance should freeze credit hours.' );
+	check( str_contains( $issued['html'], '16 Texas Administrative Code 118.35' ), 'The frozen snapshot should contain the TX override.' );
+	same( array( 'Texas (TX)' ), $issued['matched_overrides'], 'The snapshot should record the matched variant.' );
+	$frozen_html = SLMS_Certificates::render_html( $issued );
+
+	// Edit the Texas override AFTER issuance; the issued record must not change.
+	$edited_design = $ten_preset;
+	foreach ( $edited_design['blocks'] as &$edited_block ) {
+		if ( 'state_text' === $edited_block['type'] ) {
+			$edited_block['state_overrides'][0]['text'] = 'REVISED TEXAS WORDING';
+		}
+	}
+	unset( $edited_block );
+	update_post_meta( 41, SLMS_Certificate_Renderer::DESIGN_META, $edited_design );
+	same( $frozen_html, SLMS_Certificates::render_html( $issued ), 'Template edits must never alter an issued certificate.' );
+	check( ! str_contains( SLMS_Certificates::render_html( $issued ), 'REVISED TEXAS WORDING' ), 'The frozen snapshot must exclude later edits.' );
+	$GLOBALS['slms_users'][72] = array( 'first_name' => 'New', 'last_name' => 'Learner' );
+	update_user_meta( 72, SLMS_Certificate_Renderer::STATE_META, 'TX' );
+	$new_issue = SLMS_Certificates::issue( 40, 72 );
+	check( str_contains( $new_issue['html'], 'REVISED TEXAS WORDING' ), 'New issuances should pick up the edited override.' );
+
+	// ---- Phase 10A: REST builder CRUD ----
+	$create_response = SLMS_REST_API::update_certificate_template( new WP_REST_Request( array(
+		'id'               => 0,
+		'title'            => 'Builder Template',
+		'design'           => $ten_preset,
+		'bound_course_ids' => array( 40 ),
+		'is_default'       => true,
+	) ) );
+	check( ! $create_response instanceof WP_Error, 'Template creation should succeed.' );
+	$builder_id = $create_response->data['id'];
+	check( $builder_id > 0, 'Creation should return a real post ID.' );
+	check( SLMS_Certificate_Renderer::has_design( $builder_id ), 'The design meta should persist.' );
+	same( $builder_id, absint( get_post_meta( 40, '_slms_certificate_id', true ) ), 'Course bindings should update on save.' );
+	same( $builder_id, absint( SLMS_Settings::get( 'default_certificate_template_id' ) ), 'Site Default should update the settings store.' );
+	$list = SLMS_REST_API::certificate_templates();
+	$listed = null;
+	foreach ( $list->data['certificates'] as $item ) {
+		if ( $item['id'] === $builder_id ) {
+			$listed = $item;
+		}
+	}
+	check( null !== $listed, 'The list endpoint should include the new template.' );
+	same( 2, $listed['state_override_count'], 'The list should count TX + NC overrides.' );
+	same( array( 40 ), $listed['bound_course_ids'], 'The list should report bound courses.' );
+	check( $listed['is_default'], 'The list should flag the site default.' );
+	$get_one = SLMS_REST_API::get_certificate_template( new WP_REST_Request( array( 'id' => $builder_id ) ) );
+	check( ! empty( $get_one->data['merge_tags'] ) && ! empty( $get_one->data['states'] ) && ! empty( $get_one->data['fonts'] ) && ! empty( $get_one->data['presets'] ), 'Builder metadata should ship merge tags, states, fonts, and presets.' );
+	$unbind = SLMS_REST_API::update_certificate_template( new WP_REST_Request( array( 'id' => $builder_id, 'bound_course_ids' => array(), 'is_default' => false ) ) );
+	same( 0, absint( get_post_meta( 40, '_slms_certificate_id', true ) ), 'Removing a binding should clear the course meta.' );
+	same( 0, absint( SLMS_Settings::get( 'default_certificate_template_id' ) ), 'Unsetting Site Default should clear the setting.' );
+
+	// ---- Phase 10A: preview authorization + output ----
+	$preview_route = $GLOBALS['slms_routes']['simple-lms/v1']['/certificates/(?P<id>\d+)/preview'];
+	$GLOBALS['slms_admin'] = false;
+	check( false === ( $preview_route['permission_callback'] )(), 'Non-admins must get 403 on preview.' );
+	$GLOBALS['slms_admin'] = true;
+	check( true === ( $preview_route['permission_callback'] )(), 'Admins may preview.' );
+	$preview_mn = SLMS_REST_API::preview_certificate( new WP_REST_Request( array(
+		'id'              => 0,
+		'format'          => 'html',
+		'design'          => $ten_preset,
+		'preview_context' => array( 'student_state' => 'MN', 'student_name' => 'Preview Student' ),
+	) ) );
+	check( str_contains( $preview_mn->data['html'], 'meet or exceed national standards' ), 'HTML preview should render the Base variant for MN.' );
+	same( array(), $preview_mn->data['matched_overrides'], 'MN preview should trace no overrides.' );
+	$preview_tx = SLMS_REST_API::preview_certificate( new WP_REST_Request( array(
+		'id'              => 0,
+		'format'          => 'html',
+		'design'          => $ten_preset,
+		'preview_context' => array( 'student_state' => 'TX' ),
+	) ) );
+	check( str_contains( $preview_tx->data['html'], '16 Texas Administrative Code' ), 'HTML preview should render the TX override.' );
+
+	$pdf_mn = SLMS_REST_API::preview_certificate( new WP_REST_Request( array(
+		'id'              => 0,
+		'format'          => 'pdf',
+		'design'          => $ten_preset,
+		'preview_context' => array( 'student_state' => 'MN' ),
+	) ) );
+	if ( $pdf_mn instanceof WP_Error ) {
+		check( ! file_exists( SLMS_PLUGIN_DIR . 'lib/vendor/autoload.php' ), 'PDF preview must succeed when the scoped engine is bundled.' );
+		check( 'simple_lms_preview_pdf_unavailable' === $pdf_mn->code, 'PDF preview may only fail when the scoped engine is absent.' );
+	} else {
+		check( str_starts_with( (string) base64_decode( $pdf_mn->data['pdf_base64'] ), '%PDF-' ), 'Base (MN) preview must be a real PDF.' );
+		check( str_contains( (string) base64_decode( $pdf_mn->data['pdf_base64'] ), 'Lora' ), 'The AALP preset PDF must embed the bundled Lora font.' );
+		$pdf_tx = SLMS_REST_API::preview_certificate( new WP_REST_Request( array(
+			'id'              => 0,
+			'format'          => 'pdf',
+			'design'          => $ten_preset,
+			'preview_context' => array( 'student_state' => 'TX' ),
+		) ) );
+		check( str_starts_with( (string) base64_decode( $pdf_tx->data['pdf_base64'] ), '%PDF-' ), 'Override (TX) preview must be a real PDF.' );
+		$tx_pdf_bytes = (string) base64_decode( $pdf_tx->data['pdf_base64'] );
+		same( 1, preg_match_all( '/\/Type\s*\/Page[^s]/', $tx_pdf_bytes ), 'The TX override must fit on a single page (signatures never push to page 2).' );
+		$mn_pdf_bytes = (string) base64_decode( $pdf_mn->data['pdf_base64'] );
+		same( 1, preg_match_all( '/\/Type\s*\/Page[^s]/', $mn_pdf_bytes ), 'The Base Certificate must fit on a single page.' );
+		check( is_dir( sys_get_temp_dir() . '/slms-test-uploads/simple-lms/dompdf-cache' ), 'Dompdf caches must write strictly under uploads/simple-lms/dompdf-cache.' );
+		$issued_pdf = SLMS_Certificates::render_pdf( $issued );
+		check( null !== $issued_pdf && str_starts_with( $issued_pdf, '%PDF-' ), 'Issued certificates should render through the frozen design.' );
+	}
+
+	// Restore the legacy engine defaults for any later assertions.
+	SLMS_Settings::update( array( 'certificate_provider' => 'gravity_pdf', 'enable_native_certificates' => false ) );
 
 	echo 'PASS: ' . $GLOBALS['slms_assertions'] . " assertions\n";
 }

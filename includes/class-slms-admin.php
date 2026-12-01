@@ -40,6 +40,14 @@ final class SLMS_Admin {
 			'dashicons-welcome-learn-more',
 			58
 		);
+		add_submenu_page(
+			'simple-lms',
+			__( 'Certificates', 'simple-lms' ),
+			__( 'Certificates', 'simple-lms' ),
+			'manage_options',
+			'simple-lms-certificates',
+			array( self::class, 'render_page' )
+		);
 	}
 
 	/**
@@ -49,7 +57,7 @@ final class SLMS_Admin {
 	 * @return void
 	 */
 	public static function enqueue_assets( string $hook_suffix ): void {
-		if ( 'toplevel_page_simple-lms' !== $hook_suffix ) {
+		if ( ! in_array( $hook_suffix, array( 'toplevel_page_simple-lms', 'simple-lms_page_simple-lms-certificates' ), true ) ) {
 			return;
 		}
 
@@ -57,6 +65,10 @@ final class SLMS_Admin {
 		if ( ! file_exists( $asset ) ) {
 			return;
 		}
+
+		// The certificate builder picks backgrounds, logos, and signatures
+		// through the core WP Media Library modal.
+		wp_enqueue_media();
 
 		// The bundle shares a React chunk with the lesson picker, so it must load as an ES module.
 		wp_enqueue_script_module(
@@ -85,6 +97,7 @@ final class SLMS_Admin {
 			'nonce'      => wp_create_nonce( 'wp_rest' ),
 			'courseType' => SLMS_Post_Types::COURSE,
 			'lessonType' => SLMS_Post_Types::LESSON,
+			'page'       => isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : 'simple-lms',
 		);
 		?>
 		<div class="wrap">

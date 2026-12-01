@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import CurriculumBuilder from './CurriculumBuilder.jsx';
 import QuizBuilder from './QuizBuilder.jsx';
+import CertificateBuilder from './CertificateBuilder.jsx';
 
 const TABS = ['general', 'integrations', 'advanced'];
 
@@ -202,8 +203,9 @@ function SystemStatus({ system }) {
 
 function tabFromHash() {
   const hash = window.location.hash.replace('#', '');
-  if (hash === 'curriculum' || hash === 'quizzes') return hash;
-  return TABS.includes(hash) ? hash : 'general';
+  if (hash === 'curriculum' || hash === 'quizzes' || hash === 'certificates') return hash;
+  if (TABS.includes(hash)) return hash;
+  return window.simpleLMSAdmin?.page === 'simple-lms-certificates' ? 'certificates' : 'general';
 }
 
 function PMProCard({ system, meta, formState, updateField }) {
@@ -387,8 +389,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => switchTab('general')}
-            aria-pressed={activeTab !== 'curriculum' && activeTab !== 'quizzes'}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab !== 'curriculum' && activeTab !== 'quizzes' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+            aria-pressed={activeTab !== 'curriculum' && activeTab !== 'quizzes' && activeTab !== 'certificates'}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab !== 'curriculum' && activeTab !== 'quizzes' && activeTab !== 'certificates' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             Settings
           </button>
@@ -408,6 +410,14 @@ export default function App() {
           >
             Quiz Builder
           </button>
+          <button
+            type="button"
+            onClick={() => switchTab('certificates')}
+            aria-pressed={activeTab === 'certificates'}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${activeTab === 'certificates' ? 'bg-[#011638] text-[#b7c3f3]' : 'text-slate-600 hover:bg-slate-50'}`}
+          >
+            Certificates
+          </button>
         </div>
       </header>
 
@@ -421,6 +431,8 @@ export default function App() {
         <CurriculumBuilder />
       ) : activeTab === 'quizzes' ? (
         <QuizBuilder />
+      ) : activeTab === 'certificates' ? (
+        <CertificateBuilder />
       ) : formState ? (
         <form onSubmit={saveSettings} className="space-y-6">
           <nav className="flex gap-2 rounded-xl bg-white p-1 shadow-sm ring-1 ring-slate-200" aria-label="Settings sections">

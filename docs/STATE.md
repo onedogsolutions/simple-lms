@@ -1,6 +1,6 @@
 # SimpleLMS Project State
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
 ## Current objective
 
@@ -434,6 +434,129 @@ Phase 10 staging scope is **complete**. Still pending from earlier gates: Stripe
 ## Exact next task
 
 Cleanup and `SLMS` prefixing are complete locally and on staging (218 local assertions; staging runtime/E2E smoke passed; settings untouched in legacy mode). Local changes are uncommitted — commit when ready. Remaining before any cutover: the approved learner-account browser playback test (`endedMedia` → `POST /complete`), a real-browser wp-admin/Settings/Builder session check, shortcode smoke tests on real staging layouts, the Gravity Forms field `18` legacy-URL reconciliation decision, and a per-course cutover schedule.
+
+## Phase 10A discovery — certificate base layout & state overrides (2026-12-01, read-only via Novamira)
+
+Four read-only `execute-php` audits plus two `read-file` reads against `staging.laseraesthetics.org` (no writes; scratch payloads under ignored `.novamira-p10a-*` files).
+
+### Gravity Form 5 "Certificate" (1,997 active entries)
+
+| Field | Label | Type | Notes |
+|---|---|---|---|
+| 19 | Select Student | select | default `{user:ID}` |
+| 20 | User Role | text | |
+| 1 | Name | name | inputs `1.3` first / `1.6` last |
+| 17 | Email | email | |
+| 5 | Technician License Number | text | free text (e.g. `ZP12…`); not rendered on any PDF config |
+| 6 | State | **plain text** | NOT a dropdown/address sub-field. Mostly 2-letter codes; dirty values exist (`texas` ×48, `Alabama`, city names, `Western Province`, `West Bengal`) |
+| 18 | Course | select | 10 choices, all legacy `https://laseraesthetics.org/course/…` URLs; default `{referer}` |
+| 21 | Completion Date | date | default `{date_mdy}` |
+
+Field-6 value distribution: TX 1,759 · GA 60 · MN 52 · `texas` 48 · NC 15 · WI 9 · CO 8 · FL 7 · OK 7 · long tail of ~25 more codes/values. 1,441 distinct logged-in users have a non-empty field-6 value.
+
+### Gravity PDF: one shared template, 11 conditional configs
+
+- Only template file in `uploads/PDF_EXTENDED_TEMPLATES/`: **`aalp-certificate.php`** (+ `config/aalp-certificate.php`). There is **no `aala-certificate.php` file** — the local default slug `aala-certificate` (settings `pdf_template_id` 324) matches nothing live. `324`/`334` are stale numeric identifiers; live GPDF config IDs are hex strings (`63589084394c6`, `64d2e4a77792d`, …). `gform_get_meta(5,'gfpdf_form_settings')` is empty; configs resolve through `GPDFAPI::get_form_pdfs(5)`.
+- All 11 active configs share: template `aalp-certificate`, **Letter / landscape**, font `lorammibbi` (Lora, TTFs present in `PDF_EXTENDED_TEMPLATES/fonts/`), 12pt, black text, background `https://laseraesthetics.org/wp-content/uploads/2023/09/AALP-Certificate-Background_v2.svg`, footer table = AALP logo (`2023/05/AALP-Logo-Certificate.png`) left + Michelle Eades signature (`2023/05/Michelle-Eades-Signature.png`) right with "Michelle Eades, President / Association of Aesthetic Laser Professionals". Assets live on the **production** host, not staging.
+- Template layout (CSS in the template file): `@page 8.5in×11in, margin 120px`; business name h1 italic 20pt → board info h2 20pt → awardee h3 bold 32pt uppercase → course info h4 italic 18pt (wp_kses_post) → "Completion Date: …" absolutely positioned bottom-right. Config-driven strings: `certificate_business_name`, `certificate_board_info`, `certificate_awardee_name`, `certificate_course_info` (merge tags processed per entry).
+- Base verbiage (all configs): business name "Association of Aesthetic Laser Professionals"; board info "By the authority of the AALP Board of Directors Hereby states that"; awardee `{Name (First):1.3} {Name (Last):1.6}`.
+
+### State override matrix (verified — overrides are TX and NC, NOT GA)
+
+The brief's assumption was inverted: **Georgia and Minnesota receive the Base Certificate**; Texas and North Carolina get state-specific `certificate_course_info` replacements. No state uses a separate template file — all overrides are conditional text inside configs on the shared template, selected by field 18 (course URL) + field 6 (state) rules.
+
+| Course (legacy URL slug) | Base (all other states incl. GA/MN) | TX override | NC override |
+|---|---|---|---|
+| `10-hours-laser-practitioner-continuing-education/sterilization-and-sanitation-with-laser-hair-removal` | "Has completed ten (10) hours of continuing education for laser hair reduction that meet or exceed national standards." | "…as required by 16 Texas Administrative Code 118.35 Laser Hair Removal Program Administrative Rules" | "…as required by North Carolina General Statues § 88A-13 Electrolosis practice act Laser Hair Removal Program Administrative Rules" |
+| `8-hours-laser-hair-removal-continuing-education/the-positives-and-negatives-of-laser-hair-removal` | "Has completed eight (8) hours … national standards." | "…16 Texas Administrative Code 118.35 …" | — (NC gets Base) |
+| `5-hours-laser-practitioner-continuing-education/malpractice-versus-gross-negligence-in-laser-hair-removal` | "Has completed five (5) hours … national standards." | "…16 Texas Administrative Code 118.35 …" | "…North Carolina General Statues § 88A-13 …" |
+| 5 single courses (business-mishaps, hipaa-and-privacy, laser-tattoo-removal, intense-pulse-light, laser-hair-removal-retraining) | "Has completed a {Course:18} Class." | — | — |
+| `laser-safety-officer-training` | LSO paragraph, awardee suffix " - LSO", 1-year validity | — | — |
+| `professional-certification-exam-3-year` | CLHRP paragraph, awardee suffix " - CLHRP", 3-year validity | — | — |
+
+All course-info variants end with "Presented on {Completion Date:21:F jS, Y}". Exact verbatim strings (including the source's "Statues"/"Electrolosis" typos) are preserved in the discovery result files and seeded into the starter preset.
+
+### Student state source post-Gravity Forms
+
+- **`pmpro_bstate` user meta: 0 populated rows.** `pmpro_membership_orders.billing_state`: 0 non-empty rows. PMPro is NOT a usable state source on this site.
+- Form 2 "Registration" has an address field 6 with sub-input `6.4` State/Province (and business address `39.4`).
+- Conclusion: the native verification step needs a **pre-filled State confirmation dropdown saved to user meta** (`_slms_student_state`), with optional gated backfill from Form 5 field 6 / Form 2 `6.4`. Dirty legacy values require the renderer's normalization map (full names + case-insensitive codes).
+- Staging `slms_certificate` inventory: only post **1902** "SimpleLMS Pilot Certificate" (orientation meta only; no raw-HTML body stored).
+
+### Phase 10A approval gates (staging writes)
+
+All four gates **approved by the user and executed** on 2026-12-01 — see the sign-off section below.
+
+1. Deploy updated core ZIP (builder + renderer + REST) — done (4 hash-verified deploys).
+2. Import certificate assets (background SVG, AALP logo, Eades signature, Lora fonts) into the staging media library — done (assets already existed as attachments 1387/849/850; reused; Lora TTFs bundled into `assets/fonts/`).
+3. Create the Laser Aesthetics certificate template(s) via the builder REST API on staging — done (templates 1916–1921, bound to the pilot courses).
+4. E2E test-learner issuance runs (fixtures only, settings restored byte-identically afterwards) — done (users 1527/1528; settings sha `fe0f0eab…` unchanged).
+
+## Phase 10A implementation — Visual Certificate Builder (2026-12-01, local only)
+
+### Core (`simple-lms`)
+
+- **New `includes/class-slms-certificate-renderer.php` (`SLMS_Certificate_Renderer`)**: `_slms_cert_design` schema (page + ordered blocks) with `sanitize_design()`; 50-state + DC/territory normalization (`"Georgia"`/`"ga"` → `GA`, unknown values → Base); `build_context()` resolves all ten merge tags from user data, `_slms_student_state` (fallback `pmpro_bstate`), `_slms_credit_hours`, and the verification code; Dompdf-safe CSS 2.1 compiler (`@page` pt dimensions, table signatures, local filesystem asset paths for PDF, URLs for HTML preview) returning `html` + `matched_state` + `matched_overrides`; `wp_kses` allowlist (b/strong/i/em/br) plus `**bold**`/`*italic*` markers — zero trusted raw HTML; empty `state_text` emits no markup; per-block `states` filters; custom `assets/fonts/*.ttf` registration; starter presets seeded from the verified AALP layouts (10/8/5-hour with TX/NC overrides, single-course base).
+- **`SLMS_Certificates`**: `issue()` now freezes `student_state`, `student_state_name`, `course_credit_hours`, `schema_version`, `design`, `design_context`, compiled `html`, and `matched_overrides` into `_slms_certificates`; `render_html()` prefers the frozen snapshot, then template design, then the legacy raw-HTML layout (dual-read preserved); `render_pdf()` recompiles the frozen design/context with local asset paths, registers custom fonts, and keeps caches strictly in `uploads/simple-lms/dompdf-cache/`; new `render_preview_pdf()` adds the PREVIEW watermark.
+- **`SLMS_Post_Types`**: raw HTML textarea and its save handler removed; the certificate meta box is now a builder link + block/override summary; `_slms_cert_design` (object, custom sanitize, not exposed via core REST meta), `_slms_cert_schema_version`, and course `_slms_credit_hours` registered; legacy design meta stays registered for historical reads.
+- **REST (`manage_options`)**: `GET /certificates`, `GET /certificates/{id}` (design + merge tags + states + fonts + courses + presets; `id=0` = new draft), `POST /certificates/{id}` (create/update, bindings sync, site-default toggle), `POST /certificates/{id}/preview` (`?format=html|pdf`, unsaved draft + simulated context, base64 PDF). Learner endpoint `POST /me/state` normalizes and persists `_slms_student_state`.
+- **Learner state confirmation**: quiz `learner_payload` ships `student_state` + `states`; `src/frontend/quiz.js` renders a pre-filled state dropdown, requires a selection, and persists changes via `/me/state` before grading so issuance freezes the correct variant.
+- **Admin UI**: `src/admin/CertificateBuilder.jsx` (Shadow DOM Tailwind bundle) — top bar (template selector/+New, title, preset picker, Bind to Courses, Site Default, Save), left pane tabs (Page & Style / Blocks & State Overrides with merge-tag chips, B/I toolbar, state multi-selects, 1–3 signature columns, WP Media pickers), right pane Preview As bar (course/state/student), active-variant pill, debounced live HTML iframe, Render Exact PDF (blob iframe + download). Mounted at SimpleLMS → Certificates (new submenu) and linked from `slms_certificate` edits via `?template={id}`; `wp_enqueue_media()` on the admin screens.
+- **README** documents the renderer, builder, endpoints, and the corrected TX/NC override matrix.
+
+### Local validation
+
+- `php tests/run.php`: **380 assertions passing** (was 288). New coverage: state normalization; design sanitization (unknown blocks dropped, script stripped, colors/margins clamped); MN ≡ GA Base output while TX/NC render their compliance lines; verbatim "ten (10) hours" wording + uppercase AALP recipient; empty `base_text` omission; per-block state filters; merge-tag escaping; frozen-snapshot immutability (post-issuance override edits change nothing for the issued record, new issuances pick them up); builder CRUD + bindings + site default; preview authorization (non-admin false) and real `%PDF-` output for MN and TX previews; single-page TX/MN PDFs with embedded Lora; SVG background rendered as `<img>` (never `background-image`); Dompdf cache directory location.
+- `npm run build`: clean Vite build (admin bundle 67.4 kB, quiz frontend 5.6 kB); `php -l` clean on all changed files.
+
+## Phase 10A staging execution — SIGN-OFF (2026-12-01, all gates approved by user)
+
+### Gate 1 — deploy & runtime
+
+- Four sha256-verified ZIP deploys (final `85a02d25…`, 364 files) extracted over `wp-content/plugins/simple-lms/`, each followed by a 65s OPcache wait; `simple_lms_settings` byte-identical after every deploy.
+- Runtime verified: renderer + preview method present, 5 presets, Lora in available fonts, all builder/preview/state routes registered, scoped Dompdf resolves exclusively under `plugins/simple-lms/lib/vendor/` (ReflectionClass path check), font caches land in `uploads/simple-lms/dompdf-cache/fonts/` (plugin font dir untouched).
+- Dompdf lessons baked into the renderer: SVG must be an absolutely-positioned `<img>` (`background-image` is silently skipped); `registerFont()` artifacts require the font dir inside `Options::chroot`; page geometry tuned (margins 60/72pt, state text 16pt) so every template × state fits **one page**.
+
+### Gates 2–3 — assets & templates
+
+- Background SVG (attachment 1387), AALP logo (849), Eades signature (850) already in the staging media library — reused, no duplicates. Lora TTFs copied from `PDF_EXTENDED_TEMPLATES/fonts/` into the plugin's `assets/fonts/`.
+- Six templates created via the builder API: **1916** AALP 10 Hour → course 1863, **1917** 8 Hour → 1864, **1918** 5 Hour → 1872, **1919** Single → 1866/1867/1868/1870/1871, **1920** LSO → 1869, **1921** CLHRP → 1865; credit hours 10/8/5 frozen on the courses.
+- State switcher verified per template: MN/GA → Base (identical output), TX/NC → override, all single-page PDFs with Lora + background + logo + signature.
+
+### Gate 4 — two-learner E2E
+
+- Test learners **1527** (`slms-p10a-mn`, MN) and **1528** (`slms-p10a-tx`, TX) enrolled in pilot course 1899, completed the lesson, passed quiz 1901 at 100% with the state-confirmation dropdown.
+- MN record: Base variant, `matched_overrides []`, code `fc515d1b-fa7c-43ab-a50b-7f587d5f518b`. TX record: `["Texas (TX)"]`, code `d9b454cf-018a-4a1c-a060-11b454d7ee72`. Both PDFs single-page.
+- **Authenticated downloads verified over real HTTP loopback**: owner MN 200 (`%PDF-`, 555,647 bytes, 1 page), owner TX 200 (556,291 bytes, 1 page), non-owner (MN learner requesting the TX code) **403 `simple_lms_certificate_forbidden`**.
+- Public verification shortcode: both codes valid with names shown, no email leakage, invalid code rejected.
+- Settings restored byte-identically (sha `fe0f0eab…`), course 1899 binding restored to pilot template 1902, providers back to `gravity_pdf` defaults.
+
+### Loopback auth investigation (resolved)
+
+Early download probes returned 403 `rest_cookie_invalid_nonce`. Temporary mu-plugin probes (written, queried, deleted in the same execution) proved: cookies arrive intact; bootstrap resolves the user; core `rest_cookie_check_errors` then **demotes nonce-less REST requests to user 0** (CSRF protection), and a nonce is only valid when created with the `LOGGED_IN_COOKIE` present in `$_COOKIE` (session-token binding). With all three cookie schemes set before `wp_create_nonce('wp_rest')` and the nonce sent as `X-WP-Nonce`, downloads succeed. Unrelated hardening observed: SPFW disables `wp/v2/users` (hence `users/me` 404) — no impact on `simple-lms/v1`.
+
+### Gravity PDF side-by-side comparison
+
+Samples: native issued PDFs (above) vs `GPDFAPI::create_pdf()` for existing entries **4059** (MN, config `64d2e4a77792d` "10 Hour Regular") and **6414** (TX, config `6703e04bad763` "10 Hour Texas"); text extracted locally with pypdf. Comparison artifacts kept in `build/slms-p10a-*.pdf` (dev-only, excluded from packages); staging copies removed.
+
+| Element | Gravity PDF (live) | Native builder | Match |
+|---|---|---|---|
+| Business / board lines | "Association of Aesthetic Laser Professionals" / "By the authority of the AALP Board of Directors Hereby states that" | identical | ✅ |
+| Base course line | "Has completed ten (10) hours … meet or exceed national standards." | identical (verbatim fix applied to presets + all six templates) | ✅ |
+| TX override | "…as required by 16 Texas Administrative Code 118.35 Laser Hair Removal Program Administrative Rules" | identical | ✅ |
+| Recipient name | bold 32pt UPPERCASE | bold 32pt UPPERCASE (uppercase flag added) | ✅ |
+| Font / paper / background | Lora, Letter landscape, AALP SVG + logo + Eades signature | same assets, Lora embedded | ✅ |
+| Pages | 1 | 1 | ✅ |
+| Date line | "Presented on July 7th, 2025" + separate "Completion Date: 07/07/2025" | "Presented on December 1, 2026" (no ordinal suffix, no duplicate date line) | cosmetic difference, accepted |
+| Heading style | h1/h4 italic | bold heading blocks | cosmetic difference, accepted |
+| Footer | none | Certificate ID + public verify URL (native added value) | intentional addition |
+
+The two issued E2E fixtures keep their **frozen pre-fix snapshots** ("ten hours", mixed-case name) — immutability working as designed; previews and all new issuances use the corrected verbatim design.
+
+### Final state
+
+- Local: 380 assertions passing, clean build; all Phase 10A changes uncommitted.
+- Staging: final core deployed; six AALP templates live with verbatim wording; test learners/certificates remain as fixtures; settings, pilot binding, and providers byte-identical to pre-Phase 10A; temporary probes and comparison files removed.
 
 ## Phase 9 discovery — PMPro & GF registration (2026-11-30, read-only via Novamira)
 

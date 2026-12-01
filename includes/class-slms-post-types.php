@@ -39,7 +39,6 @@ final class SLMS_Post_Types {
 		add_action( 'add_meta_boxes', array( self::class, 'add_course_meta_boxes' ) );
 		add_action( 'save_post_' . self::COURSE, array( self::class, 'save_course_meta' ), 10, 2 );
 		add_action( 'add_meta_boxes', array( self::class, 'add_certificate_meta_boxes' ) );
-		add_action( 'save_post_' . self::CERTIFICATE, array( self::class, 'save_certificate_meta' ), 10, 2 );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_video_picker' ) );
 		add_action( 'admin_print_footer_scripts', array( self::class, 'print_video_picker_config' ) );
 	}
@@ -162,6 +161,7 @@ final class SLMS_Post_Types {
 		self::register_meta( self::COURSE, SLMS_PMPro::COURSE_LEVEL_META, 'array' );
 		self::register_meta( self::COURSE, '_slms_quiz_id', 'integer' );
 		self::register_meta( self::COURSE, '_slms_certificate_id', 'integer' );
+		self::register_meta( self::COURSE, SLMS_Certificate_Renderer::CREDIT_META, 'number' );
 		self::register_meta( self::LESSON, '_slms_course_ids', 'array' );
 		self::register_meta( self::LESSON, '_lms_lesson_type', 'string' );
 		self::register_meta( self::LESSON, '_lms_presto_video_id', 'integer' );
@@ -178,13 +178,17 @@ final class SLMS_Post_Types {
 		self::register_meta( self::QUIZ, '_slms_quiz_max_attempts', 'integer' );
 		self::register_meta( self::QUIZ, '_slms_quiz_require_lessons_complete', 'boolean' );
 
+		// Legacy design meta stays registered for dual-read of historical
+		// records; the visual builder owns `_slms_cert_design` going forward.
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_layout', 'string' );
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_orientation', 'string' );
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_background_id', 'integer' );
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_logo_id', 'integer' );
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_signature_id', 'integer' );
 		self::register_meta( self::CERTIFICATE, '_slms_certificate_signature_name', 'string' );
-		self::register_meta( self::CERTIFICATE, '_slms_certificate_body', 'string', true, 'wp_kses_post' );
+		self::register_meta( self::CERTIFICATE, '_slms_certificate_body', 'string', false, 'wp_kses_post' );
+		self::register_meta( self::CERTIFICATE, SLMS_Certificate_Renderer::DESIGN_META, 'object', false, array( SLMS_Certificate_Renderer::class, 'sanitize_design' ) );
+		self::register_meta( self::CERTIFICATE, SLMS_Certificate_Renderer::VERSION_META, 'integer' );
 	}
 
 	/**
@@ -609,7 +613,7 @@ final class SLMS_Post_Types {
 	}
 
 	/**
-	 * Register the design meta box on certificate templates.
+	 * Register the visual builder link panel on certificate templates.
 	 *
 	 * @return void
 	 */
@@ -625,95 +629,38 @@ final class SLMS_Post_Types {
 	}
 
 	/**
-	 * Render the certificate template design fields.
+	 * Link to the Visual Certificate Builder with a read-only design summary.
+	 *
+	 * The raw HTML editor was removed: non-technical admins design certificates
+	 * exclusively in the builder (SimpleLMS → Certificates).
 	 *
 	 * @param \WP_Post $post Certificate template post.
 	 * @return void
 	 */
 	public static function certificate_meta_box( \WP_Post $post ): void {
-		wp_nonce_field( 'slms_save_certificate_meta', 'slms_certificate_meta_nonce' );
-		$layout      = (string) get_post_meta( $post->ID, '_slms_certificate_layout', true );
-		$orientation = (string) get_post_meta( $post->ID, '_slms_certificate_orientation', true );
-		$body        = (string) get_post_meta( $post->ID, '_slms_certificate_body', true );
+		$design     = SLMS_Certificate_Renderer::design_for( $post->ID );
+		$overrides  = 0;
+		foreach ( $design['blocks'] as $block ) {
+			if ( 'state_text' === $block['type'] ) {
+				$overrides += count( $block['state_overrides'] ?? array() );
+			}
+		}
+		$builder_url = admin_url( 'admin.php?page=simple-lms-certificates&template=' . $post->ID . '#certificates' );
 		?>
 		<p>
-			<label for="slms-certificate-layout"><?php esc_html_e( 'Layout preset', 'simple-lms' ); ?></label>
-			<select name="slms_certificate_layout" id="slms-certificate-layout">
-				<option value="classic" <?php selected( $layout, 'classic' ); ?>><?php esc_html_e( 'Classic', 'simple-lms' ); ?></option>
-				<option value="modern" <?php selected( $layout, 'modern' ); ?>><?php esc_html_e( 'Modern', 'simple-lms' ); ?></option>
-			</select>
-			<label for="slms-certificate-orientation"><?php esc_html_e( 'Orientation', 'simple-lms' ); ?></label>
-			<select name="slms_certificate_orientation" id="slms-certificate-orientation">
-				<option value="landscape" <?php selected( $orientation, 'landscape' ); ?>><?php esc_html_e( 'Landscape', 'simple-lms' ); ?></option>
-				<option value="portrait" <?php selected( $orientation, 'portrait' ); ?>><?php esc_html_e( 'Portrait', 'simple-lms' ); ?></option>
-			</select>
+			<a class="button button-primary" href="<?php echo esc_url( $builder_url ); ?>"><?php esc_html_e( 'Open Visual Certificate Builder', 'simple-lms' ); ?></a>
 		</p>
-		<p>
-			<label for="slms-certificate-background"><?php esc_html_e( 'Background image attachment ID', 'simple-lms' ); ?></label>
-			<input type="number" min="0" name="slms_certificate_background_id" id="slms-certificate-background" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_background_id', true ) ); ?>" />
-			<label for="slms-certificate-logo"><?php esc_html_e( 'Logo attachment ID', 'simple-lms' ); ?></label>
-			<input type="number" min="0" name="slms_certificate_logo_id" id="slms-certificate-logo" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_logo_id', true ) ); ?>" />
+		<p class="description">
+			<?php
+			printf(
+				/* translators: 1: block count, 2: state override count. */
+				esc_html__( '%1$d blocks · %2$d state overrides. Design certificates visually with a live PDF preview — no HTML required.', 'simple-lms' ),
+				count( $design['blocks'] ),
+				absint( $overrides )
+			);
+			?>
 		</p>
-		<p>
-			<label for="slms-certificate-signature"><?php esc_html_e( 'Signature image attachment ID', 'simple-lms' ); ?></label>
-			<input type="number" min="0" name="slms_certificate_signature_id" id="slms-certificate-signature" value="<?php echo absint( get_post_meta( $post->ID, '_slms_certificate_signature_id', true ) ); ?>" />
-			<label for="slms-certificate-signature-name"><?php esc_html_e( 'Signature name', 'simple-lms' ); ?></label>
-			<input type="text" name="slms_certificate_signature_name" id="slms-certificate-signature-name" value="<?php echo esc_attr( (string) get_post_meta( $post->ID, '_slms_certificate_signature_name', true ) ); ?>" />
-		</p>
-		<p>
-			<label for="slms-certificate-body"><?php esc_html_e( 'Certificate body (HTML)', 'simple-lms' ); ?></label>
-			<textarea name="slms_certificate_body" id="slms-certificate-body" rows="8" class="widefat"><?php echo esc_textarea( $body ); ?></textarea>
-		</p>
-		<p class="description"><?php esc_html_e( 'Merge tags: {student_name}, {student_email}, {course_title}, {completion_date}, {certificate_code}, {site_name}. Leave the body empty to use the built-in layout.', 'simple-lms' ); ?></p>
 		<?php
-	}
-
-	/**
-	 * Persist the certificate template design fields.
-	 *
-	 * @param int      $post_id Certificate template post ID.
-	 * @param \WP_Post $post    Certificate template post.
-	 * @return void
-	 */
-	public static function save_certificate_meta( int $post_id, \WP_Post $post ): void {
-		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
-			return;
-		}
-		if ( ! isset( $_POST['slms_certificate_meta_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['slms_certificate_meta_nonce'] ) ), 'slms_save_certificate_meta' ) ) {
-			return;
-		}
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
-			return;
-		}
-
-		$enums = array(
-			'slms_certificate_layout'      => array( '_slms_certificate_layout', array( 'classic', 'modern' ), 'classic' ),
-			'slms_certificate_orientation' => array( '_slms_certificate_orientation', array( 'landscape', 'portrait' ), 'landscape' ),
-		);
-		foreach ( $enums as $field => list( $meta_key, $allowed, $fallback ) ) {
-			if ( isset( $_POST[ $field ] ) ) {
-				$value = sanitize_key( wp_unslash( $_POST[ $field ] ) );
-				update_post_meta( $post_id, $meta_key, in_array( $value, $allowed, true ) ? $value : $fallback );
-			}
-		}
-
-		$ids = array(
-			'slms_certificate_background_id' => '_slms_certificate_background_id',
-			'slms_certificate_logo_id'       => '_slms_certificate_logo_id',
-			'slms_certificate_signature_id'  => '_slms_certificate_signature_id',
-		);
-		foreach ( $ids as $field => $meta_key ) {
-			if ( isset( $_POST[ $field ] ) ) {
-				update_post_meta( $post_id, $meta_key, absint( $_POST[ $field ] ) );
-			}
-		}
-
-		if ( isset( $_POST['slms_certificate_signature_name'] ) ) {
-			update_post_meta( $post_id, '_slms_certificate_signature_name', sanitize_text_field( wp_unslash( $_POST['slms_certificate_signature_name'] ) ) );
-		}
-		if ( isset( $_POST['slms_certificate_body'] ) ) {
-			update_post_meta( $post_id, '_slms_certificate_body', wp_kses_post( wp_unslash( $_POST['slms_certificate_body'] ) ) );
-		}
 	}
 
 	/**

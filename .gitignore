@@ -63,3 +63,6 @@ wp-config.php
 /*.ufm
 /*.ttf
 .DS_Store
+
+# Local throwaway tooling venv (pypdf for staging PDF comparison)
+.venv-pdf/

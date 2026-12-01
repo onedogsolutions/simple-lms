@@ -481,6 +481,11 @@ final class SLMS_Quizzes {
 		$used     = count( self::attempts( $user_id, $quiz_id ) );
 		$verified = SLMS_Progress::is_verified( $course_id, $user_id );
 
+		$states = array();
+		foreach ( SLMS_Certificate_Renderer::states() as $code => $name ) {
+			$states[] = array( 'code' => $code, 'name' => $name );
+		}
+
 		return array(
 			'id'                       => $quiz_id,
 			'title'                    => get_the_title( $quiz_id ),
@@ -496,6 +501,8 @@ final class SLMS_Quizzes {
 			'progress'                 => $progress,
 			'verified'                 => $verified,
 			'certificate_url'          => $verified ? SLMS_Providers::certificate_url( $course_id, $user_id ) : '',
+			'student_state'            => SLMS_Certificate_Renderer::student_state( $user_id ),
+			'states'                   => $states,
 		);
 	}
 
@@ -626,6 +633,10 @@ final class SLMS_Quizzes {
 					'required'  => __( 'Answer every question before submitting.', 'simple-lms' ),
 					'passMark'  => __( 'Pass mark', 'simple-lms' ),
 					'attemptsRemaining' => __( 'Attempts remaining', 'simple-lms' ),
+					'confirmState' => __( 'Confirm your state for certificate compliance', 'simple-lms' ),
+					'stateHint' => __( 'Some states require specific wording on your certificate. Confirm or correct your state before submitting.', 'simple-lms' ),
+					'stateRequired' => __( 'Select your state before submitting.', 'simple-lms' ),
+					'selectState' => __( 'Select your state…', 'simple-lms' ),
 				),
 			)
 		);

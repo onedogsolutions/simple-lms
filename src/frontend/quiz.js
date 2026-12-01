@@ -110,6 +110,28 @@ import './quiz.css';
     });
   }
 
+  function stateField() {
+    const wrap = el('div', 'simple-lms-quiz__state');
+    const label = el('label', 'simple-lms-quiz__state-label', messages.confirmState || 'Confirm your state for certificate compliance');
+    const select = document.createElement('select');
+    select.name = 'slms-quiz-state';
+    select.dataset.quizState = '';
+    select.className = 'simple-lms-quiz__state-select';
+    const placeholder = el('option', '', messages.selectState || 'Select your state…');
+    placeholder.value = '';
+    select.append(placeholder);
+    for (const item of state.states || []) {
+      const option = el('option', '', `${item.name} (${item.code})`);
+      option.value = item.code;
+      if (item.code === state.student_state) option.selected = true;
+      select.append(option);
+    }
+    label.htmlFor = 'slms-quiz-state';
+    select.id = 'slms-quiz-state';
+    wrap.append(label, select, el('p', 'simple-lms-quiz__state-hint', messages.stateHint || ''));
+    return wrap;
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (submitting) return;
@@ -121,6 +143,14 @@ import './quiz.css';
       );
       return;
     }
+    const stateSelect = form.querySelector('[data-quiz-state]');
+    const chosenState = stateSelect?.value || '';
+    if ((state.states || []).length && !chosenState) {
+      form.querySelector('[data-quiz-feedback]')?.replaceChildren(
+        status(messages.stateRequired || 'Select your state before submitting.', 'error'),
+      );
+      return;
+    }
 
     submitting = true;
     const button = form.querySelector('button[type="submit"]');
@@ -128,6 +158,12 @@ import './quiz.css';
     button.textContent = messages.submitting || 'Grading…';
 
     try {
+      // Persist the confirmed compliance state before grading so issuance
+      // freezes the right Base/Override variant.
+      if (chosenState && chosenState !== state.student_state) {
+        await api('/me/state', { method: 'POST', body: JSON.stringify({ state: chosenState }) });
+        state.student_state = chosenState;
+      }
       const result = await api(`/quizzes/${quizId}/submit`, {
         method: 'POST',
         body: JSON.stringify({ answers }),
@@ -179,6 +215,7 @@ import './quiz.css';
 
     const form = el('form', 'simple-lms-quiz__form');
     form.noValidate = true;
+    if ((state.states || []).length) form.append(stateField());
     state.questions.forEach((question, index) => form.append(questionField(question, index)));
     const feedback = el('div', 'simple-lms-quiz__feedback');
     feedback.dataset.quizFeedback = '';

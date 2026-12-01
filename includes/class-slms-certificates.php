@@ -125,6 +125,32 @@ final class SLMS_Certificates {
 			'site_name'        => get_bloginfo( 'name' ),
 		);
 
+		// Freeze the visual design, its resolved context, and the compiled HTML
+		// so later edits to Base or state-override wording never alter this record.
+		$design  = SLMS_Certificate_Renderer::design_for( (int) $record['template_id'] );
+		$context = SLMS_Certificate_Renderer::build_context(
+			$course_id,
+			$user_id,
+			array(
+				'student_name'     => $record['student_name'],
+				'student_email'    => $record['student_email'],
+				'course_title'     => $record['course_title'],
+				'completion_date'  => $verified_at,
+				'certificate_code' => $code,
+				'site_name'        => $record['site_name'],
+			)
+		);
+		$compiled = SLMS_Certificate_Renderer::render_html( $design, $context );
+
+		$record['student_state']      = $context['student_state'];
+		$record['student_state_name'] = $context['student_state_name'];
+		$record['course_credit_hours'] = $context['course_credit_hours'];
+		$record['schema_version']     = SLMS_Certificate_Renderer::SCHEMA_VERSION;
+		$record['design']             = $design;
+		$record['design_context']     = $context;
+		$record['html']               = $compiled['html'];
+		$record['matched_overrides']  = $compiled['matched_overrides'];
+
 		$records              = self::records( $user_id );
 		$records[ $course_id ] = $record;
 		update_user_meta( $user_id, self::RECORDS_META, $records );
@@ -264,14 +290,27 @@ final class SLMS_Certificates {
 	/**
 	 * Render the certificate as a self-contained HTML document.
 	 *
-	 * Uses CSS 2.1 table/block layout only (no flexbox/grid) so the same
-	 * markup renders deterministically in Dompdf and in the print fallback.
+	 * Issued records carry a frozen compiled snapshot; templates with a visual
+	 * design compile through the renderer; older raw-HTML templates keep the
+	 * legacy CSS 2.1 layout (no flexbox/grid) for historical records.
 	 *
 	 * @param array<string, mixed> $record Issued certificate record.
 	 * @return string
 	 */
 	public static function render_html( array $record ): string {
+		if ( ! empty( $record['html'] ) && is_string( $record['html'] ) ) {
+			return $record['html'];
+		}
+
 		$template_id = absint( $record['template_id'] ?? 0 );
+		if ( SLMS_Certificate_Renderer::has_design( $template_id ) ) {
+			$compiled = SLMS_Certificate_Renderer::render_html(
+				SLMS_Certificate_Renderer::design_for( $template_id ),
+				self::record_context( $record )
+			);
+			return $compiled['html'];
+		}
+
 		$orientation = 'portrait' === get_post_meta( $template_id, '_slms_certificate_orientation', true ) ? 'portrait' : 'landscape';
 		$layout      = 'modern' === get_post_meta( $template_id, '_slms_certificate_layout', true ) ? 'modern' : 'classic';
 		$body        = (string) get_post_meta( $template_id, '_slms_certificate_body', true );
@@ -343,6 +382,31 @@ final class SLMS_Certificates {
 	}
 
 	/**
+	 * Build a merge-tag context from a stored record's frozen values.
+	 *
+	 * @param array<string, mixed> $record Issued certificate record.
+	 * @return array<string, string>
+	 */
+	private static function record_context( array $record ): array {
+		if ( ! empty( $record['design_context'] ) && is_array( $record['design_context'] ) ) {
+			return $record['design_context'];
+		}
+		$code = (string) ( $record['certificate_code'] ?? '' );
+		return array(
+			'student_name'        => (string) ( $record['student_name'] ?? '' ),
+			'student_email'       => (string) ( $record['student_email'] ?? '' ),
+			'student_state'       => (string) ( $record['student_state'] ?? '' ),
+			'student_state_name'  => (string) ( $record['student_state_name'] ?? '' ),
+			'course_title'        => (string) ( $record['course_title'] ?? '' ),
+			'course_credit_hours' => (string) ( $record['course_credit_hours'] ?? '' ),
+			'completion_date'     => self::format_date( (string) ( $record['completion_date'] ?? '' ) ),
+			'certificate_code'    => $code,
+			'verify_url'          => '' !== $code ? add_query_arg( 'certificate_code', $code, home_url( '/' ) ) : '',
+			'site_name'           => (string) ( $record['site_name'] ?? '' ),
+		);
+	}
+
+	/**
 	 * Default certificate body with merge tags.
 	 *
 	 * @return string
@@ -372,6 +436,47 @@ final class SLMS_Certificates {
 	}
 
 	/**
+	 * Build scoped Dompdf options with all runtime writes under uploads.
+	 *
+	 * Dompdf's registerFont() writes font artifacts into fontDir and its
+	 * file:// validation only reads inside chroot, so fontDir is a seeded
+	 * mirror of the bundled fonts inside the uploads cache (symlinks when
+	 * available, copies otherwise) and chroot covers the plugin, uploads,
+	 * and cache trees. The plugin directory itself stays read-only.
+	 *
+	 * @return \SimpleLMS\Vendor\Dompdf\Options
+	 */
+	private static function pdf_options(): \SimpleLMS\Vendor\Dompdf\Options {
+		$upload_dir = wp_upload_dir();
+		$cache_dir  = trailingslashit( $upload_dir['basedir'] ) . 'simple-lms/dompdf-cache';
+		wp_mkdir_p( $cache_dir );
+		if ( ! file_exists( $cache_dir . '/index.php' ) ) {
+			file_put_contents( $cache_dir . '/index.php', "<?php\n// Silence is golden.\n" );
+		}
+
+		$font_dir    = $cache_dir . '/fonts';
+		$bundled_dir = SLMS_PLUGIN_DIR . 'lib/vendor/dompdf/dompdf/lib/fonts';
+		wp_mkdir_p( $font_dir );
+		foreach ( (array) glob( $bundled_dir . '/*' ) as $bundled ) {
+			$target = $font_dir . '/' . basename( $bundled );
+			if ( file_exists( $target ) || ! is_file( $bundled ) ) {
+				continue;
+			}
+			if ( ! @symlink( $bundled, $target ) ) {
+				@copy( $bundled, $target );
+			}
+		}
+
+		$options = new \SimpleLMS\Vendor\Dompdf\Options();
+		$options->set( 'isRemoteEnabled', true );
+		$options->set( 'fontDir', $font_dir );
+		$options->set( 'fontCache', $cache_dir );
+		$options->set( 'tempDir', $cache_dir );
+		$options->set( 'chroot', array( SLMS_PLUGIN_DIR, $upload_dir['basedir'], $cache_dir ) );
+		return $options;
+	}
+
+	/**
 	 * Render the certificate PDF through the scoped Dompdf engine.
 	 *
 	 * Returns null when PDF generation is disabled, the engine is absent, or
@@ -395,28 +500,60 @@ final class SLMS_Certificates {
 		}
 
 		try {
-			// Writable Dompdf caches live under uploads so the plugin directory
-			// stays read-only at runtime; bundled fonts are only ever read.
-			$upload_dir = wp_upload_dir();
-			$cache_dir  = trailingslashit( $upload_dir['basedir'] ) . 'simple-lms/dompdf-cache';
-			wp_mkdir_p( $cache_dir );
-			if ( ! file_exists( $cache_dir . '/index.php' ) ) {
-				file_put_contents( $cache_dir . '/index.php', "<?php\n// Silence is golden.\n" );
+			$dompdf = new \SimpleLMS\Vendor\Dompdf\Dompdf( self::pdf_options() );
+			SLMS_Certificate_Renderer::register_fonts( $dompdf );
+
+			// Frozen design + context recompiles deterministically with local
+			// asset paths; template edits after issuance cannot change it.
+			$design = is_array( $record['design'] ?? null ) ? $record['design'] : null;
+			if ( null === $design && SLMS_Certificate_Renderer::has_design( absint( $record['template_id'] ?? 0 ) ) ) {
+				$design = SLMS_Certificate_Renderer::design_for( absint( $record['template_id'] ?? 0 ) );
 			}
 
-			$options = new \SimpleLMS\Vendor\Dompdf\Options();
-			$options->set( 'isRemoteEnabled', true );
-			$options->set( 'fontDir', SLMS_PLUGIN_DIR . 'lib/vendor/dompdf/dompdf/lib/fonts' );
-			$options->set( 'fontCache', $cache_dir );
-			$options->set( 'tempDir', $cache_dir );
-			$dompdf = new \SimpleLMS\Vendor\Dompdf\Dompdf( $options );
-			$dompdf->loadHtml( self::render_html( $record ) );
-			$orientation = 'portrait' === get_post_meta( absint( $record['template_id'] ?? 0 ), '_slms_certificate_orientation', true ) ? 'portrait' : 'landscape';
-			$dompdf->setPaper( 'letter', $orientation );
+			if ( null !== $design ) {
+				$compiled = SLMS_Certificate_Renderer::render_html( $design, self::record_context( $record ), true );
+				$dompdf->loadHtml( $compiled['html'] );
+				$dompdf->setPaper( $design['page']['size'], $design['page']['orientation'] );
+			} else {
+				$dompdf->loadHtml( self::render_html( $record ) );
+				$orientation = 'portrait' === get_post_meta( absint( $record['template_id'] ?? 0 ), '_slms_certificate_orientation', true ) ? 'portrait' : 'landscape';
+				$dompdf->setPaper( 'letter', $orientation );
+			}
 			$dompdf->render();
 			return $dompdf->output();
 		} catch ( \Throwable $error ) {
 			error_log( '[SimpleLMS] Certificate PDF rendering failed: ' . $error->getMessage() );
+			return null;
+		}
+	}
+
+	/**
+	 * Render an unsaved design draft as a watermarked preview PDF.
+	 *
+	 * @param array<string, mixed>  $design  Sanitized design draft.
+	 * @param array<string, string> $context Simulated merge-tag context.
+	 * @return string|null PDF bytes or null when the engine is unavailable.
+	 */
+	public static function render_preview_pdf( array $design, array $context ): ?string {
+		$autoloader = SLMS_PLUGIN_DIR . 'lib/vendor/autoload.php';
+		if ( ! class_exists( '\SimpleLMS\Vendor\Dompdf\Dompdf' ) && file_exists( $autoloader ) ) {
+			require_once $autoloader;
+		}
+		if ( ! class_exists( '\SimpleLMS\Vendor\Dompdf\Dompdf' ) ) {
+			return null;
+		}
+
+		try {
+			$dompdf = new \SimpleLMS\Vendor\Dompdf\Dompdf( self::pdf_options() );
+			SLMS_Certificate_Renderer::register_fonts( $dompdf );
+
+			$compiled = SLMS_Certificate_Renderer::render_html( $design, $context, true, true );
+			$dompdf->loadHtml( $compiled['html'] );
+			$dompdf->setPaper( $design['page']['size'], $design['page']['orientation'] );
+			$dompdf->render();
+			return $dompdf->output();
+		} catch ( \Throwable $error ) {
+			error_log( '[SimpleLMS] Certificate preview PDF rendering failed: ' . $error->getMessage() );
 			return null;
 		}
 	}

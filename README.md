@@ -21,6 +21,8 @@ SimpleLMS is a WordPress-native LMS with separate course and lesson post types, 
 - Lesson URLs carry `?course_id={id}` so completion and next-step navigation stay in the active course.
 - `slms_quiz` stores verification quizzes; `_slms_quiz_id` on a course binds its quiz (reverse lookup `_slms_quiz_course_id` stays synchronized).
 - `slms_certificate` stores certificate templates; `_slms_certificate_id` on a course binds its template with a site-default fallback.
+- `_slms_cert_design` stores the visual certificate design (Base Certificate + State Overrides JSON, schema version `_slms_cert_schema_version = 1`); `_slms_credit_hours` on a course feeds `{course_credit_hours}`.
+- `_slms_student_state` stores the learner's confirmed compliance state (normalized 2-letter code); `pmpro_bstate` is the fallback source when populated.
 - Quiz attempts are append-only audit records in `_slms_quiz_attempts` user meta; issued certificates live in `_slms_certificates` user meta with a public code index in the `simple_lms_certificate_codes` option.
 
 Plugin activation flushes rewrite rules after registering the native post types.
@@ -72,7 +74,18 @@ When `access_method = pmpro`, course access resolves from the student's active P
 
 Provider switches (General tab): `verification_provider` (`gravity_forms` | `native_quiz`) and `certificate_provider` (`gravity_pdf` | `native_certificate`). Native providers stay dark until `enable_native_quizzes` / `enable_native_certificates` are enabled. `default_certificate_template_id` sets the site-wide certificate fallback and `certificate_pdf_enabled` toggles PDF generation (HTML fallback when off).
 
-Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`; reconcile that difference before rollout. See [docs/STATE.md](docs/STATE.md) for verified identifiers and approval gates.
+Staging reconnaissance (Phase 10A, 2026-12-01) verified that the live Gravity PDF setup is one shared `aalp-certificate` template with 11 conditional configs; the numeric IDs `324`/`334` are stale identifiers kept only as settings defaults. State overrides exist for **Texas and North Carolina** (Georgia and Minnesota receive the Base Certificate). The native builder output was verified side-by-side against live Gravity PDF samples on staging (verbatim compliance wording, uppercase recipient, Lora, single page), including a two-learner issuance E2E with owner-gated downloads and public verification. See [docs/STATE.md](docs/STATE.md) for the verified override matrix, approval gates, and sign-off.
+
+### Visual Certificate Builder
+
+Certificate templates are designed exclusively in **SimpleLMS → Certificates** (`src/admin/CertificateBuilder.jsx`, inside the Shadow DOM Tailwind bundle); the raw HTML editor was removed. The `slms_certificate` edit screen links straight into the builder.
+
+- **Base Certificate + State Overrides:** every recipient receives the Base Certificate unless their normalized state matches a `state_text` override (e.g. the Texas / North Carolina compliance lines) or a per-block `states` filter. An empty `base_text` renders no markup and no vertical gap.
+- **Zero code:** ordered block cards (image, heading, recipient name, state verbiage, text, signature row, footer) with click-to-insert merge-tag chips, bold/italic markers, alignment, font sizes, WP Media Library pickers, and a 1–3 column signature row.
+- **Live preview:** a State & Course switcher with an active-variant pill (`Base Certificate (MN)` vs `Texas (TX) Override`), instant HTML preview of the unsaved draft, and a **Render Exact PDF** button that renders a watermarked `PREVIEW` PDF through the scoped Dompdf engine.
+- **Frozen issuance:** at `simple_lms_course_verified`, `SLMS_Certificates::issue()` freezes the design, resolved context (including the learner's state), and compiled HTML into the record — later template edits never alter issued certificates.
+- **State confirmation:** the native quiz runner shows a pre-filled state dropdown (saved via `POST /me/state` to `_slms_student_state`) so learners confirm their compliance state before issuance. `SLMS_Certificate_Renderer::normalize_state()` maps full names and case variants (`"Georgia"`, `"ga"` → `GA`) and rejects unknown values.
+- **Fonts:** bundled DejaVu families plus any `.ttf` files dropped into `assets/fonts/` (registered with Dompdf automatically).
 
 ## Architecture
 
@@ -83,14 +96,16 @@ Staging reconnaissance observed Gravity PDF template `334` / `aalp-certificate`;
 - `includes/class-slms-providers.php` routes verification/certificate URLs between legacy and native engines (dual-read certificate resolution).
 - `includes/class-slms-verification.php` is the verification facade; both providers converge on the unified `simple_lms_course_verified` contract.
 - `includes/class-slms-quizzes.php` stores quiz configuration, grades submissions server-side, and keeps the immutable attempt audit log.
-- `includes/class-slms-certificates.php` issues idempotent certificate records with frozen snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
+- `includes/class-slms-certificates.php` issues idempotent certificate records with frozen design/context/HTML snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
+- `includes/class-slms-certificate-renderer.php` owns the `_slms_cert_design` schema, state normalization, merge-tag context resolution, starter presets (including the verified Laser Aesthetics layouts), and the Dompdf-safe CSS 2.1 compiler with a matched-override trace.
 - `includes/class-slms-gravity-forms.php` pre-populates and validates legacy verification, maps course URLs, and resolves conditional PDF configurations.
-- `includes/class-slms-rest-api.php` exposes completion, curriculum, settings, quiz, and certificate endpoints.
+- `includes/class-slms-rest-api.php` exposes completion, curriculum, settings, quiz, certificate builder/preview, and learner state endpoints.
 - `includes/class-slms-shortcodes.php` renders course, account, certificate, quiz, and public verification views.
 - `includes/class-slms-settings.php` owns the `simple_lms_settings` option with defaults, sanitization, and partial-merge saves.
 - `includes/class-slms-admin.php` registers the SimpleLMS admin screen and enqueues the React bundle.
 - `src/admin/CurriculumBuilder.jsx` provides search, attachment, removal, and ordering controls.
 - `src/admin/QuizBuilder.jsx` provides question CRUD, type selection, correct-answer marking, reorder, and course assignment.
+- `src/admin/CertificateBuilder.jsx` provides the split-pane visual certificate workspace: page & style controls, block/state-override cards, course bindings, and the live HTML/PDF preview with a state switcher.
 
 ## REST API
 
@@ -108,6 +123,11 @@ Namespace: `/wp-json/simple-lms/v1/`
 - `POST /quizzes/{id}` — creates (`id=0`) or updates quiz settings and questions (admin).
 - `POST /quizzes/{id}/submit` — validates enrollment and lesson prerequisites, grades server-side, logs the attempt, and returns score/pass/certificate URL.
 - `GET /certificates/{code}/download` — streams the certificate PDF (or HTML fallback) after an ownership or `manage_options` check.
+- `GET /certificates` — lists certificate templates with course bindings, site-default flag, and state-override counts (admin).
+- `GET /certificates/{id}` — returns the design plus builder metadata: merge tags, US states, fonts, published courses, and starter presets; `id=0` returns a new-draft payload (admin).
+- `POST /certificates/{id}` — creates (`id=0`) or updates a template, sanitizes the design, and syncs course bindings and the site default (admin).
+- `POST /certificates/{id}/preview` — previews an unsaved `design` with a simulated `preview_context` (`course_id`, `student_state`, `student_name`, `completion_date`); `?format=html` returns `{html, matched_state, matched_overrides}`, `?format=pdf` returns a watermarked PDF as base64 (admin).
+- `POST /me/state` — confirms or corrects the logged-in learner's compliance state (normalized and saved to `_slms_student_state`).
 
 Cookie-authenticated requests use the standard `X-WP-Nonce` header.
 
