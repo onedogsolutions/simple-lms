@@ -71,6 +71,7 @@ function simple_lms_init(): void {
 	SLMS_Gravity_Forms::init();
 	SLMS_Quizzes::init();
 	SLMS_Certificates::init();
+	SLMS_Notifications::init();
 	SLMS_REST_API::init();
 	SLMS_Shortcodes::init();
 	SLMS_Admin::init();

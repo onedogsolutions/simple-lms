@@ -246,6 +246,21 @@ final class SLMS_REST_API {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/notifications/test',
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( self::class, 'test_notification' ),
+				'permission_callback' => static fn(): bool => current_user_can( 'manage_options' ),
+				'args'                => array(
+					'recipient_email' => array( 'type' => 'string', 'required' => true, 'sanitize_callback' => 'sanitize_email' ),
+					'course_id'       => array( 'type' => 'integer', 'sanitize_callback' => 'absint' ),
+					'student_state'   => array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/settings',
 			array(
 				array(
@@ -882,6 +897,26 @@ final class SLMS_REST_API {
 			),
 			200
 		);
+	}
+
+	/**
+	 * Send a completion-email test with a watermarked sample PDF.
+	 *
+	 * Accepts unsaved draft subject/body/attach_pdf so admins can verify copy
+	 * before saving. Admins only; sends through SLMS_Notifications.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public static function test_notification( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		$result = SLMS_Notifications::send_test(
+			(string) $request->get_param( 'recipient_email' ),
+			(array) $request->get_params()
+		);
+		if ( $result instanceof \WP_Error ) {
+			return $result;
+		}
+		return new \WP_REST_Response( array( 'success' => true ) + $result, 200 );
 	}
 
 	/**

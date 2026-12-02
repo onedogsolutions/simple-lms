@@ -99,6 +99,8 @@ Certificate templates are designed exclusively in **SimpleLMS → Certificates**
 - `includes/class-slms-certificates.php` issues idempotent certificate records with frozen design/context/HTML snapshots, renders scoped-Dompdf PDFs (HTML fallback), and serves owner-gated downloads.
 - `includes/class-slms-certificate-renderer.php` owns the `_slms_cert_design` schema, state normalization, merge-tag context resolution, starter presets (including the verified Laser Aesthetics layouts), and the Dompdf-safe CSS 2.1 compiler with a matched-override trace.
 - `includes/class-slms-gravity-forms.php` pre-populates and validates legacy verification, maps course URLs, and resolves conditional PDF configurations.
+- `includes/class-slms-pmpro.php` binds PMPro membership levels to courses, resolves dynamic access, mirrors checkout into native enrollment, and keeps purchase/enrollment email owned by PMPro.
+- `includes/class-slms-notifications.php` sends the Course Completed Confirmation email when a native certificate is issued, with the frozen-snapshot certificate PDF rendered to a protected temp file and attached; merge tags, Bcc admin copies, and the `simple_lms_send_completion_email` / `simple_lms_completion_email_args` / `simple_lms_completion_email_filename` filters control delivery. Commerce email is never sent here.
 - `includes/class-slms-rest-api.php` exposes completion, curriculum, settings, quiz, certificate builder/preview, and learner state endpoints.
 - `includes/class-slms-shortcodes.php` renders course, account, certificate, quiz, and public verification views.
 - `includes/class-slms-settings.php` owns the `simple_lms_settings` option with defaults, sanitization, and partial-merge saves.
@@ -106,6 +108,7 @@ Certificate templates are designed exclusively in **SimpleLMS → Certificates**
 - `src/admin/CurriculumBuilder.jsx` provides search, attachment, removal, and ordering controls.
 - `src/admin/QuizBuilder.jsx` provides question CRUD, type selection, correct-answer marking, reorder, and course assignment.
 - `src/admin/CertificateBuilder.jsx` provides the split-pane visual certificate workspace: page & style controls, block/state-override cards, course bindings, and the live HTML/PDF preview with a state switcher.
+- `src/admin/CompletionEmailCard.jsx` provides the Completion Email settings card: enable/attach toggles, From Name, Reply-To, and Admin BCC inputs, subject/body editors with click-to-insert merge-tag chips, and an inline Send Test Email bar (recipient, course, state, sample-PDF toggle) with instant feedback.
 
 ## REST API
 
@@ -128,6 +131,7 @@ Namespace: `/wp-json/simple-lms/v1/`
 - `POST /certificates/{id}` — creates (`id=0`) or updates a template, sanitizes the design, and syncs course bindings and the site default (admin).
 - `POST /certificates/{id}/preview` — previews an unsaved `design` with a simulated `preview_context` (`course_id`, `student_state`, `student_name`, `completion_date`); `?format=html` returns `{html, matched_state, matched_overrides}`, `?format=pdf` returns a watermarked PDF as base64 (admin).
 - `POST /me/state` — confirms or corrects the logged-in learner's compliance state (normalized and saved to `_slms_student_state`).
+- `POST /notifications/test` — sends a real completion-email test to `recipient_email` for a chosen `course_id` and optional `student_state`, using unsaved draft `subject` / `body` / `attach_pdf`; renders a watermarked sample PDF through the certificate renderer, cleans up the temp file, and returns `{sent, attached_pdf, matched_state}` (admin only).
 
 Cookie-authenticated requests use the standard `X-WP-Nonce` header.
 
@@ -168,6 +172,8 @@ Existing Beaver Builder account tabs can be retained by placing `[simple_lms_cer
 ## Migration and safety
 
 The WP Complete/Pods content migrator is intentionally separate from this repository. It provides read-only analysis followed by three confirmed batches for content, relationships/product links, and learner progress. SimpleLMS does not activate, migrate, or deploy anything automatically, and shared-staging rollout remains a separate approval gate.
+
+Retiring Gravity Form 5's completion notification: the native certificate engine fires `simple_lms_certificate_issued` only when a record is newly created, and `SLMS_Notifications` turns that into exactly one Course Completed Confirmation email with the certificate PDF attached (filename `{First}-{Last}-{Course}-{F jS, Y}-{code8}.pdf`, mirroring the Gravity PDF filename pattern verified on staging, with an 8-character code suffix for temp-file uniqueness). Commerce and enrollment email stays owned by the active checkout layer (PMPro, WooCommerce), so switching `certificate_provider` to `native_certificate` and disabling the Form 5 completion notification hands certificate delivery to SimpleLMS with zero overlap and no double-send. Bulk imports and silent admin actions suppress mail via `apply_filters( 'simple_lms_send_completion_email', false, … )` instead of disabling the setting.
 
 ## License
 

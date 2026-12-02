@@ -68,6 +68,13 @@ final class SLMS_Settings {
 			'pmpro_show_course_links_on_confirmation' => true,
 			'pmpro_allow_manual_enrollment_override'  => true,
 			'pmpro_default_checkout_cta_label'    => 'Enroll Now',
+			'completion_email_enabled'            => true,
+			'completion_email_attach_pdf'         => true,
+			'completion_email_subject'            => 'Your Certificate of Completion — {course_title}',
+			'completion_email_body'               => "<p>Hi {student_first_name},</p>\n<p>Congratulations! You have completed <strong>{course_title}</strong> on {completion_date}. Your certificate is attached to this email.</p>\n<p>You can also download it any time: <a href=\"{certificate_download_url}\">Download your certificate</a></p>\n<p>Anyone can verify your credential here: <a href=\"{verify_url}\">{verify_url}</a></p>\n<p>Certificate code: {certificate_code}</p>\n<p>— {site_name}</p>",
+			'completion_email_bcc'                => '',
+			'completion_email_from_name'          => '',
+			'completion_email_reply_to'           => '',
 		);
 	}
 
@@ -93,10 +100,18 @@ final class SLMS_Settings {
 	 * @return array<string, mixed>
 	 */
 	private static function normalize( array $settings ): array {
-		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override', 'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation', 'pmpro_allow_manual_enrollment_override' );
+		$booleans = array( 'tracking_enabled', 'enable_native_quizzes', 'enable_native_certificates', 'certificate_pdf_enabled', 'presto_auto_complete', 'enable_legacy_cpt_override', 'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation', 'pmpro_allow_manual_enrollment_override', 'completion_email_enabled', 'completion_email_attach_pdf' );
 		foreach ( $booleans as $key ) {
 			$settings[ $key ] = rest_sanitize_boolean( $settings[ $key ] ?? false );
 		}
+
+		// Completion email copy: subject is single-line text; the body keeps a
+		// conservative HTML allowlist.
+		$settings['completion_email_subject'] = self::sanitize_completion_email_text( (string) ( $settings['completion_email_subject'] ?? '' ), 'completion_email_subject' );
+		$settings['completion_email_body']    = self::sanitize_completion_email_body( (string) ( $settings['completion_email_body'] ?? '' ) );
+		$settings['completion_email_bcc']     = self::sanitize_completion_email_bcc( (string) ( $settings['completion_email_bcc'] ?? '' ) );
+		$settings['completion_email_from_name'] = sanitize_text_field( (string) ( $settings['completion_email_from_name'] ?? '' ) );
+		$settings['completion_email_reply_to']  = sanitize_email( (string) ( $settings['completion_email_reply_to'] ?? '' ) );
 
 		// The checkout CTA label always has a usable fallback.
 		$settings['pmpro_default_checkout_cta_label'] = sanitize_text_field( (string) ( $settings['pmpro_default_checkout_cta_label'] ?? '' ) );
@@ -139,6 +154,61 @@ final class SLMS_Settings {
 	}
 
 	/**
+	 * Single-line completion email copy with a default fallback.
+	 *
+	 * @param string $value Raw value.
+	 * @param string $key   Setting key.
+	 * @return string
+	 */
+	private static function sanitize_completion_email_text( string $value, string $key ): string {
+		$clean = preg_replace( '/\s+/', ' ', $value ) ?? '';
+		$clean = trim( wp_strip_all_tags( $clean ) );
+		return '' !== $clean ? $clean : self::defaults()[ $key ];
+	}
+
+	/**
+	 * Completion email body with a conservative HTML allowlist.
+	 *
+	 * @param string $value Raw value.
+	 * @return string
+	 */
+	private static function sanitize_completion_email_body( string $value ): string {
+		$clean = wp_kses(
+			$value,
+			array(
+				'p' => array(), 'br' => array(), 'strong' => array(), 'em' => array(),
+				'a' => array( 'href' => array(), 'title' => array() ),
+				'ul' => array(), 'ol' => array(), 'li' => array(), 'h2' => array(), 'h3' => array(),
+			)
+		);
+		return '' !== trim( wp_strip_all_tags( $clean ) ) ? $clean : self::defaults()['completion_email_body'];
+	}
+
+	/**
+	 * Comma-separated Bcc list, reduced to sanitized bare addresses.
+	 *
+	 * Display names ("Admin <a@b.c>") keep their address; entries that are not
+	 * a valid address are dropped.
+	 *
+	 * @param string $value Raw value.
+	 * @return string
+	 */
+	private static function sanitize_completion_email_bcc( string $value ): string {
+		$emails = array();
+		$parts  = preg_split( '/[,;](?![^<]*>)/', $value, -1, PREG_SPLIT_NO_EMPTY ) ?: array();
+		foreach ( $parts as $part ) {
+			if ( preg_match( '/<([^>]*)>/', $part, $matches ) ) {
+				$part = $matches[1];
+			}
+			$email = sanitize_email( $part );
+			if ( '' !== $email && ! in_array( $email, $emails, true ) ) {
+				$emails[] = $email;
+			}
+		}
+		return implode( ', ', $emails );
+	}
+
+	/**
 	 * Get one setting.
 	 *
 	 * @param string $key     Setting key.
@@ -177,6 +247,8 @@ final class SLMS_Settings {
 			'completed_courses_meta',
 			'verified_courses_meta',
 			'pmpro_default_checkout_cta_label',
+			'completion_email_subject',
+			'completion_email_from_name',
 		);
 		foreach ( $keys as $key ) {
 			if ( array_key_exists( $key, $input ) ) {
@@ -196,6 +268,29 @@ final class SLMS_Settings {
 			if ( array_key_exists( $key, $input ) ) {
 				$clean[ $key ] = rest_sanitize_boolean( $input[ $key ] );
 			}
+		}
+
+		// Completion email settings.
+		foreach ( array( 'completion_email_enabled', 'completion_email_attach_pdf' ) as $key ) {
+			if ( array_key_exists( $key, $input ) ) {
+				$clean[ $key ] = rest_sanitize_boolean( $input[ $key ] );
+			}
+		}
+		foreach ( array( 'completion_email_subject', 'completion_email_from_name' ) as $key ) {
+			if ( array_key_exists( $key, $input ) ) {
+				$clean[ $key ] = sanitize_text_field( (string) $input[ $key ] );
+			}
+		}
+		if ( array_key_exists( 'completion_email_bcc', $input ) ) {
+			// Address-list filtering happens in normalize(); keep the raw draft here.
+			$clean['completion_email_bcc'] = (string) $input['completion_email_bcc'];
+		}
+		if ( array_key_exists( 'completion_email_reply_to', $input ) ) {
+			$clean['completion_email_reply_to'] = sanitize_email( (string) $input['completion_email_reply_to'] );
+		}
+		if ( array_key_exists( 'completion_email_body', $input ) ) {
+			// Full kses filtering happens in normalize(); keep the raw draft here.
+			$clean['completion_email_body'] = (string) $input['completion_email_body'];
 		}
 
 		$enums = array(

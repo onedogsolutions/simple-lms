@@ -145,20 +145,84 @@ namespace {
 		return $html;
 	}
 	function wp_kses( string $html, array $allowed ): string {
-		// Mirrors wp_kses for attribute-free allowlists: unknown tags are
-		// removed entirely and allowed tags lose all attributes.
-		return (string) preg_replace_callback(
-			'/<\/?([a-z0-9]+)(?:\s[^>]*)?\/?>/i',
-			static function ( array $matches ) use ( $allowed ): string {
-				$tag = strtolower( $matches[1] );
-				if ( ! isset( $allowed[ $tag ] ) ) {
-					return '';
+		// Mirrors wp_kses for simple allowlists: unknown tags are removed
+		// entirely (script/style element content too), allowed tags keep only
+		// their allowlisted attributes, and unsafe URL protocols are dropped.
+		// Attributes are tokenized quote-aware so a ">" inside a quoted value
+		// cannot split the tag or leak into the next one.
+		$attr_re = '/([a-z][-a-z0-9]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'<>]+))/i';
+		$out        = '';
+		$offset     = 0;
+		$skip_until = '';
+		$length     = strlen( $html );
+		$at         = 0;
+		while ( false !== $start = strpos( $html, '<', $at ) ) {
+			// While skipping a removed element, scan for its closing tag.
+			if ( '' !== $skip_until ) {
+				if ( preg_match( '/<\/' . $skip_until . '\b[^>]*>/i', $html, $close, PREG_OFFSET_CAPTURE, $at ) ) {
+					$at         = $close[0][1] + strlen( $close[0][0] );
+					$offset     = $at;
+					$skip_until = '';
+				} else {
+					$at     = $length;
+					$offset = $length;
+					break;
 				}
-				$closing = str_starts_with( $matches[0], '</' );
-				return $closing ? '</' . $tag . '>' : '<' . $tag . '>';
-			},
-			$html
-		);
+				continue;
+			}
+			if ( ! preg_match( '%^</?([a-z0-9]+)((?:\s+[a-z][-a-z0-9]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'<>]+))?)*)\s*/?>%i', substr( $html, $start ), $tag_match ) ) {
+				$out .= substr( $html, $offset, $start - $offset ) . '<';
+				$offset = $start + 1;
+				$at     = $offset;
+				continue;
+			}
+			$full    = $tag_match[0];
+			$closing = '/' === $full[1];
+			$tag     = strtolower( $tag_match[1] );
+			$attrs   = $tag_match[2];
+			$out    .= substr( $html, $offset, $start - $offset );
+			$offset  = $start + strlen( $full );
+			$at      = $offset;
+
+			if ( ! isset( $allowed[ $tag ] ) ) {
+				if ( ! $closing && in_array( $tag, array( 'script', 'style' ), true ) ) {
+					$skip_until = $tag;
+				}
+				continue;
+			}
+			if ( $closing ) {
+				$out .= '</' . $tag . '>';
+				continue;
+			}
+			if ( in_array( $tag, array( 'br', 'img', 'hr' ), true ) ) {
+				$out .= '<' . $tag . ' />';
+				continue;
+			}
+			$kept = array();
+			preg_match_all( $attr_re, $attrs, $attributes, PREG_SET_ORDER );
+			// WordPress allowlists map tag => attr => allowed-protocols|array,
+			// so the permitted attribute names are the KEYS of that map.
+			$allowed_attrs = array_keys( (array) $allowed[ $tag ] );
+			$kept = array();
+			foreach ( $attributes as $attribute ) {
+				$value = $attribute[2];
+				if ( '' === $value && isset( $attribute[3] ) && '' !== $attribute[3] ) {
+					$value = $attribute[3];
+				} elseif ( '' === $value && isset( $attribute[4] ) ) {
+					$value = $attribute[4];
+				}
+				$name = strtolower( $attribute[1] );
+				if ( ! in_array( $name, $allowed_attrs, true ) ) {
+					continue;
+				}
+				if ( 'href' === $name && preg_match( '/^\s*javascript:/i', $value ) ) {
+					continue;
+				}
+				$kept[] = $name . '="' . $value . '"';
+			}
+			$out .= '<' . $tag . ( $kept ? ' ' . implode( ' ', $kept ) : '' ) . '>';
+		}
+		return $out . substr( $html, $offset );
 	}
 	function wp_strip_all_tags( string $text ): string {
 		return trim( strip_tags( $text ) );
@@ -441,6 +505,40 @@ namespace {
 	function wp_mkdir_p( string $dir ): bool {
 		return is_dir( $dir ) || mkdir( $dir, 0755, true );
 	}
+	function sanitize_email( string $email ): string {
+		$email = trim( $email );
+		return filter_var( $email, FILTER_VALIDATE_EMAIL ) ? $email : '';
+	}
+	function is_email( string $email ): bool {
+		return (bool) filter_var( trim( $email ), FILTER_VALIDATE_EMAIL );
+	}
+	function sanitize_file_name( string $name ): string {
+		$name = str_replace( array( '%20', '..' ), array( '-', '' ), $name );
+		$name = preg_replace( '/[^A-Za-z0-9_\\-.]/', '-', $name ) ?? '';
+		return trim( $name, '-_' ) ?: 'file';
+	}
+	function wp_delete_file( string $path ): void {
+		if ( is_file( $path ) ) {
+			unlink( $path );
+		}
+		$GLOBALS['slms_deleted_files'][] = $path;
+	}
+	function wp_mail( string $to, string $subject, string $message, array|string $headers = array(), array $attachments = array() ): bool {
+		$GLOBALS['slms_mails'][] = array(
+			'to'          => $to,
+			'subject'     => $subject,
+			'message'     => $message,
+			'headers'     => (array) $headers,
+			'attachments' => $attachments,
+			// Snapshot attachment contents at send time (mirrors what PHP hands
+			// to mail()); proves the temp PDF existed while wp_mail() ran.
+			'attachment_bytes' => array_map(
+				static fn( string $path ): string => is_file( $path ) ? (string) file_get_contents( $path ) : '',
+				$attachments
+			),
+		);
+		return (bool) ( $GLOBALS['slms_mail_result'] ?? true );
+	}
 	function is_singular( string $type ): bool {
 		return ( $GLOBALS['slms_singular'] ?? '' ) === $type;
 	}
@@ -558,6 +656,7 @@ namespace {
 	require_once dirname( __DIR__ ) . '/includes/class-slms-quizzes.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-certificate-renderer.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-certificates.php';
+	require_once dirname( __DIR__ ) . '/includes/class-slms-notifications.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-gravity-forms.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-rest-api.php';
 	require_once dirname( __DIR__ ) . '/includes/class-slms-shortcodes.php';
@@ -1414,6 +1513,144 @@ namespace {
 		$issued_pdf = SLMS_Certificates::render_pdf( $issued );
 		check( null !== $issued_pdf && str_starts_with( $issued_pdf, '%PDF-' ), 'Issued certificates should render through the frozen design.' );
 	}
+
+	// ---- Phase 10B: completion email + certificate PDF attachment ----
+	$GLOBALS['slms_mails']         = array();
+	$GLOBALS['slms_deleted_files'] = array();
+	$GLOBALS['slms_mail_result']   = true;
+	SLMS_Notifications::init();
+	SLMS_Settings::update( array(
+		'enable_native_certificates' => true,
+		'certificate_provider'       => 'native_certificate',
+		'completion_email_bcc'       => 'Admin Copy <admin@example.test>, not-an-email',
+	) );
+
+	same( 'Your Certificate of Completion — {course_title}', SLMS_Settings::defaults()['completion_email_subject'], 'Completion subject should default to the requested copy.' );
+	check( SLMS_Settings::defaults()['completion_email_enabled'] && SLMS_Settings::defaults()['completion_email_attach_pdf'], 'Completion email + PDF attach should default on.' );
+	same( array( 'admin@example.test' ), SLMS_Notifications::bcc_recipients(), 'Bcc settings should sanitize per address and drop raw-name entries.' );
+	$dirty_body_save = SLMS_Settings::update( array( 'completion_email_body' => '<p>Body</p><script>alert(1)</script><a href="javascript:alert(1)">x</a><a href="https://ok.test">ok</a>' ) );
+	check( ! str_contains( $dirty_body_save['completion_email_body'], '<script>' ), 'Completion email body must strip scripts.' );
+	check( ! str_contains( $dirty_body_save['completion_email_body'], 'javascript:' ), 'Completion email body links must reject unsafe protocols.' );
+	check( str_contains( $dirty_body_save['completion_email_body'], '<a href="https://ok.test">ok</a>' ), 'Safe body links must survive sanitization.' );
+	// Restore the default copy so the send-path assertions below exercise the
+	// merge-tag template rather than this sanitization fixture.
+	SLMS_Settings::update( array( 'completion_email_body' => SLMS_Settings::defaults()['completion_email_body'] ) );
+
+	slms_post( 42, 'slms_course', 'Completion Email Course' );
+	update_post_meta( 42, SLMS_Certificate_Renderer::CREDIT_META, '10' );
+	update_post_meta( 42, '_slms_certificate_id', 41 );
+	$GLOBALS['slms_users'][73] = array( 'first_name' => 'Wendy', 'last_name' => 'Winner', 'user_email' => 'wendy@example.test' );
+	update_user_meta( 73, SLMS_Certificate_Renderer::STATE_META, 'MN' );
+	$before_issue_mails = count( $GLOBALS['slms_mails'] );
+	$issued_10b = SLMS_Certificates::issue( 42, 73 );
+	check( null !== $issued_10b, 'Phase 10B issuance should succeed.' );
+	$tmp_dir = sys_get_temp_dir() . '/slms-test-uploads/simple-lms/tmp';
+	check( is_file( $tmp_dir . '/index.php' ) && is_file( $tmp_dir . '/.htaccess' ), 'The temp PDF directory must ship index.php and a Deny-from-all .htaccess.' );
+	same( $before_issue_mails + 1, count( $GLOBALS['slms_mails'] ), 'Issuing a certificate should send exactly one completion email.' );
+	$mail = $GLOBALS['slms_mails'][0];
+	same( 'wendy@example.test', $mail['to'], 'The completion email should go to the learner.' );
+	same( 'Your Certificate of Completion — Completion Email Course', $mail['subject'], 'The subject merge tag should interpolate.' );
+	check( str_contains( $mail['message'], 'Wendy' ) && str_contains( $mail['message'], 'Completion Email Course' ), 'Body merge tags should interpolate.' );
+	check( str_contains( $mail['message'], (string) $issued_10b['certificate_code'] ), 'The body should carry the certificate code.' );
+	check( str_contains( implode( '|', $mail['headers'] ), 'Content-Type: text/html; charset=UTF-8' ), 'The email should send as UTF-8 HTML.' );
+	check( in_array( 'Bcc: admin@example.test', $mail['headers'], true ), 'Sanitized admin Bcc header should be present.' );
+	same( 1, count( $mail['attachments'] ), 'A PDF should be attached.' );
+	same( '%PDF-', substr( $mail['attachment_bytes'][0], 0, 5 ), 'The attached file must be a real PDF at send time.' );
+	check( (bool) preg_match( '/^Wendy-Winner-Completion-Email-Course-[A-Za-z]+-\d+\w{2}-\d{4}-[a-f0-9]{8}\.pdf$/', basename( $mail['attachments'][0] ) ), 'The filename should follow the Gravity PDF {First}-{Last}-{Course}-{Date} convention.' );
+	check( ! is_file( $mail['attachments'][0] ), 'The temp PDF must be deleted immediately after wp_mail().' );
+	check( in_array( $mail['attachments'][0], $GLOBALS['slms_deleted_files'], true ), 'Cleanup should go through wp_delete_file().' );
+
+	// Idempotent re-issue sends no second email.
+	SLMS_Certificates::issue( 42, 73 );
+	same( $before_issue_mails + 1, count( $GLOBALS['slms_mails'] ), 'Idempotent re-checks must never double-send.' );
+
+	// Temp PDF is cleaned up even when wp_mail() fails.
+	$GLOBALS['slms_mail_result'] = false;
+	$fail_before = count( $GLOBALS['slms_deleted_files'] );
+	$GLOBALS['slms_users'][74] = array( 'first_name' => 'Faye', 'last_name' => 'Failure', 'user_email' => 'faye@example.test' );
+	SLMS_Certificates::issue( 42, 74 );
+	same( $fail_before + 1, count( $GLOBALS['slms_deleted_files'] ), 'The temp PDF must be deleted even when wp_mail() returns false.' );
+	$GLOBALS['slms_mail_result'] = true;
+
+	// verify_url points at the configured certificate/verification page.
+	slms_post( 465, 'page', 'Certificate' );
+	SLMS_Settings::update( array( 'verification_page_id' => 465 ) );
+	$verify_ctx = SLMS_Notifications::merge_context( array( 'certificate_code' => 'abc-123' ) );
+	check( str_contains( $verify_ctx['verify_url'], '/pages/certificate/' ) && str_contains( $verify_ctx['verify_url'], 'certificate_code=abc-123' ), 'verify_url should target the configured verification page with the code.' );
+	SLMS_Settings::update( array( 'verification_page_id' => 0 ) );
+	$verify_home = SLMS_Notifications::merge_context( array( 'certificate_code' => 'abc-123' ) );
+	check( str_contains( $verify_home['verify_url'], 'certificate_code=abc-123' ), 'verify_url falls back to the home URL with the code.' );
+
+	// Test-preview sends carry a real account-page download link, never an empty href.
+	slms_post( 322, 'page', 'My Account Page' );
+	SLMS_Settings::update( array( 'account_page_id' => 322 ) );
+	$preview_ctx = SLMS_Notifications::merge_context( array( 'certificate_code' => 'abc-123', 'test_preview' => true, 'course_id' => 42, 'user_id' => 73 ) );
+	check( str_contains( $preview_ctx['certificate_download_url'], '/pages/myaccountpage/' ), 'Test-preview download links should point at the account page, not an empty URL.' );
+
+	// Disabling the attach setting still sends the email with the download link.
+	SLMS_Settings::update( array( 'completion_email_attach_pdf' => false ) );
+	$GLOBALS['slms_users'][75] = array( 'first_name' => 'Nora', 'last_name' => 'NoPDF', 'user_email' => 'nora@example.test' );
+	update_user_meta( 75, SLMS_Certificate_Renderer::STATE_META, 'TX' );
+	$no_attach = SLMS_Certificates::issue( 42, 75 );
+	$no_attach_mail = $GLOBALS['slms_mails'][ count( $GLOBALS['slms_mails'] ) - 1 ];
+	same( array(), $no_attach_mail['attachments'], 'Disabling attach_pdf must send with no attachment.' );
+	check( str_contains( $no_attach_mail['message'], '/certificates/' . rawurlencode( (string) $no_attach['certificate_code'] ) . '/download' ) || str_contains( $no_attach_mail['message'], (string) $no_attach['certificate_code'] ), 'The email must still carry the certificate download link.' );
+	SLMS_Settings::update( array( 'completion_email_attach_pdf' => true, 'certificate_pdf_enabled' => false ) );
+	$GLOBALS['slms_users'][76] = array( 'first_name' => 'Owen', 'last_name' => 'Off', 'user_email' => 'owen@example.test' );
+	$no_pdf = SLMS_Certificates::issue( 42, 76 );
+	$no_pdf_mail = $GLOBALS['slms_mails'][ count( $GLOBALS['slms_mails'] ) - 1 ];
+	same( array(), $no_pdf_mail['attachments'], 'Disabling certificate_pdf_enabled must send without an attachment.' );
+	check( str_contains( $no_pdf_mail['message'], (string) $no_pdf['certificate_code'] ), 'The download link must remain valid without a PDF.' );
+	SLMS_Settings::update( array( 'certificate_pdf_enabled' => true ) );
+
+	// Master switch + filter suppression send zero emails.
+	$count_before = count( $GLOBALS['slms_mails'] );
+	SLMS_Settings::update( array( 'completion_email_enabled' => false ) );
+	$GLOBALS['slms_users'][77] = array( 'first_name' => 'Sue', 'last_name' => 'Silent' );
+	SLMS_Certificates::issue( 42, 77 );
+	same( $count_before, count( $GLOBALS['slms_mails'] ), 'Disabling completion_email_enabled must send zero emails.' );
+	SLMS_Settings::update( array( 'completion_email_enabled' => true ) );
+	$suppress = static fn(): bool => false;
+	add_filter( 'simple_lms_send_completion_email', $suppress, 10, 4 );
+	$GLOBALS['slms_users'][78] = array( 'first_name' => 'Fay', 'last_name' => 'Filtered' );
+	SLMS_Certificates::issue( 42, 78 );
+	same( $count_before, count( $GLOBALS['slms_mails'] ), 'simple_lms_send_completion_email => false must send zero emails.' );
+	$GLOBALS['slms_filters'] = array_filter(
+		$GLOBALS['slms_filters'],
+		static fn( array $hooks ): array => array_values( array_filter( $hooks, static fn( array $hook ): bool => $hook[0] !== $suppress ) )
+	);
+
+	// Test endpoint: authorization + validation + real send.
+	$test_route = $GLOBALS['slms_routes']['simple-lms/v1']['/notifications/test'];
+	$GLOBALS['slms_admin'] = false;
+	check( false === ( $test_route['permission_callback'] )(), 'Non-admins must get 403 on /notifications/test.' );
+	$GLOBALS['slms_admin'] = true;
+	check( true === ( $test_route['permission_callback'] )(), 'Admins may call /notifications/test.' );
+	$bad_email = SLMS_REST_API::test_notification( new WP_REST_Request( array( 'recipient_email' => 'not-an-email', 'course_id' => 42 ) ) );
+	check( $bad_email instanceof WP_Error && 400 === $bad_email->data['status'], 'Invalid recipient emails must be rejected.' );
+	$no_course = SLMS_REST_API::test_notification( new WP_REST_Request( array( 'recipient_email' => 'boss@example.test' ) ) );
+	check( $no_course instanceof WP_Error && 400 === $no_course->data['status'], 'A valid course is required for a test send.' );
+	$count_before = count( $GLOBALS['slms_mails'] );
+	$test_send = SLMS_REST_API::test_notification( new WP_REST_Request( array(
+		'recipient_email' => 'boss@example.test',
+		'course_id'       => 42,
+		'student_state'   => 'texas',
+		'subject'         => 'TEST — {course_title}',
+		'body'            => '<p>Preview for {student_name} in {student_state}.</p>',
+		'attach_pdf'      => true,
+	) ) );
+	check( ! $test_send instanceof WP_Error, 'Admin test sends should succeed.' );
+	same( true, $test_send->data['sent'], 'The test endpoint should report sent.' );
+	same( 'TX', $test_send->data['matched_state'], 'The test endpoint should report the normalized matched state.' );
+	same( $count_before + 1, count( $GLOBALS['slms_mails'] ), 'The test endpoint should send exactly one email.' );
+	$test_mail = $GLOBALS['slms_mails'][ count( $GLOBALS['slms_mails'] ) - 1 ];
+	same( 'boss@example.test', $test_mail['to'], 'The test email should go to the requested recipient.' );
+	same( 'TEST — Completion Email Course', $test_mail['subject'], 'Draft subject merge tags should apply to test sends.' );
+	check( str_contains( $test_mail['message'], 'TX' ), 'Draft body merge tags should apply to test sends.' );
+	same( 1, count( $test_mail['attachments'] ), 'The test email should attach the sample PDF.' );
+	same( '%PDF-', substr( $test_mail['attachment_bytes'][0], 0, 5 ), 'The sample attachment must be a real PDF.' );
+	check( ! is_file( $test_mail['attachments'][0] ), 'The sample temp PDF must be cleaned up after the test send.' );
+	same( array(), array_values( array_filter( (array) glob( $tmp_dir . '/*.pdf' ), 'is_file' ) ), 'No PDF files may be left in uploads/simple-lms/tmp.' );
 
 	// Restore the legacy engine defaults for any later assertions.
 	SLMS_Settings::update( array( 'certificate_provider' => 'gravity_pdf', 'enable_native_certificates' => false ) );

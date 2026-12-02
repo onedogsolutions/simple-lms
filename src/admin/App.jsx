@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import CurriculumBuilder from './CurriculumBuilder.jsx';
 import QuizBuilder from './QuizBuilder.jsx';
 import CertificateBuilder from './CertificateBuilder.jsx';
+import CompletionEmailCard from './CompletionEmailCard.jsx';
 
 const TABS = ['general', 'integrations', 'advanced'];
 
@@ -15,6 +16,8 @@ const TAB_FIELDS = {
     'verification_page_id', 'verification_form_id', 'pdf_template_id', 'certificate_pdf_enabled',
     'pmpro_sync_native_enrollment', 'pmpro_show_course_links_on_confirmation',
     'pmpro_allow_manual_enrollment_override', 'pmpro_default_checkout_cta_label',
+    'completion_email_enabled', 'completion_email_attach_pdf', 'completion_email_subject',
+    'completion_email_body', 'completion_email_bcc', 'completion_email_from_name', 'completion_email_reply_to',
   ],
   advanced: [
     'enable_legacy_cpt_override', 'course_post_type', 'lesson_post_type',
@@ -625,6 +628,8 @@ export default function App() {
               </Card>
 
               <PMProCard system={system} meta={meta} formState={formState} updateField={updateField} />
+
+              <CompletionEmailCard formState={formState} updateField={updateField} />
             </div>
           )}
 
