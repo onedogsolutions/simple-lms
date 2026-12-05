@@ -242,7 +242,12 @@ namespace {
 	}
 	function add_submenu_page( string $parent, string $page_title, string $menu_title, string $capability, string $slug, ?callable $callback = null ): string {
 		$GLOBALS['slms_submenu_pages'][ $slug ] = $callback;
-		return $parent . '_page_' . $slug;
+		// Mirror WP core (wp-admin/plugin.php): the hook suffix is built from
+		// the *sanitized* parent slug — `sanitize_title( $parent, remove spaces )`
+		// collapses "simple-lms" to "slms". Hardcoding the raw parent slug in a
+		// guard therefore never matches on a real site.
+		$parent_hook = sanitize_title( $parent, true );
+		return $parent_hook . '_page_' . $slug;
 	}
 	function wp_enqueue_media(): void {
 		$GLOBALS['slms_media_enqueued'] = true;
@@ -419,6 +424,26 @@ namespace {
 	function wp_script_is( string $handle, string $list = 'enqueued' ): bool {
 		$status = $GLOBALS['slms_scripts'][ $handle ] ?? '';
 		return 'registered' === $list ? '' !== $status : 'enqueued' === $status;
+	}
+	function wp_enqueue_script_module( string $handle, string $src, array $deps = array(), string $ver = '' ): void {
+		$GLOBALS['slms_script_modules'][ $handle ] = array( 'src' => $src, 'ver' => $ver );
+	}
+	function wp_add_inline_script( string $handle, string $data, string $position = 'after' ): bool {
+		$GLOBALS['slms_inline_scripts'][] = array( 'handle' => $handle, 'data' => $data, 'position' => $position );
+		return true;
+	}
+	function sanitize_title( string $title, bool $remove_spaces = false ): string {
+		// Mirrors WP core sanitize_title_with_dashes( $title, '', 'save' ) with
+		// $remove_spaces = true: spaces/underscores are stripped, other
+		// non-alphanumerics collapse to dashes, and when removing spaces the
+		// remaining dashes are stripped too — so "simple-lms" becomes "slms",
+		// which is the prefix WordPress uses for submenu hook suffixes.
+		$title = strtolower( $title );
+		$title = preg_replace( '/[\s_]+/', '', $title );
+		$title = preg_replace( '/[^a-z0-9-]+/', '-', $title );
+		$title = preg_replace( '/-+/', '-', $title );
+		$title = trim( $title, '-' );
+		return $remove_spaces ? str_replace( '-', '', $title ) : $title;
 	}
 	function status_header( int $code ): void {
 		$GLOBALS['slms_status_header'] = $code;
@@ -915,6 +940,38 @@ namespace {
 	check( str_contains( $admin_page_html, 'window.simpleLMSAdmin' ), 'Settings page should print the module configuration inline.' );
 	check( str_contains( $admin_page_html, 'simple-lms-admin-root' ), 'Settings page should render the React mount point.' );
 	check( str_contains( $admin_page_html, 'cssUrl' ), 'Printed configuration should include the scoped stylesheet URL.' );
+
+	// Regression: the enqueue guard must compare against the hook suffixes
+	// WordPress actually returns. Core builds the submenu suffix from the
+	// sanitized parent slug (sanitize_title strips the dash: "simple-lms" →
+	// "simplelms"), so the guard used to hardcode `simple-lms_page_*` and the
+	// Certificates screen loaded no assets at all — a blank workspace under
+	// intact admin chrome.
+	$GLOBALS['slms_menu_pages'] = array();
+	$GLOBALS['slms_submenu_pages'] = array();
+	$GLOBALS['slms_script_modules'] = array();
+	$GLOBALS['slms_media_enqueued'] = false;
+	$GLOBALS['slms_inline_scripts'] = array();
+	SLMS_Admin::register_menu();
+	check( isset( $GLOBALS['slms_menu_pages']['simple-lms'], $GLOBALS['slms_submenu_pages']['simple-lms-certificates'] ), 'Admin menu should register both SimpleLMS screens.' );
+	$real_cert_hook = add_submenu_page( 'simple-lms', 'Certificates', 'Certificates', 'manage_options', 'simple-lms-certificates', null );
+	same( 'simplelms_page_simple-lms-certificates', $real_cert_hook, 'Submenu hook suffix should use the sanitized parent slug.' );
+	SLMS_Admin::enqueue_assets( $real_cert_hook );
+	check( isset( $GLOBALS['slms_script_modules']['simple-lms-admin'] ), 'Certificates screen (sanitized-parent hook) must enqueue the React bundle.' );
+	check( ! empty( $GLOBALS['slms_media_enqueued'] ), 'Certificates screen must enqueue the core media modal for image pickers.' );
+	$GLOBALS['slms_inline_scripts'] = array();
+	$_GET['page'] = 'simple-lms-certificates';
+	SLMS_Admin::enqueue_assets( 'toplevel_page_simple-lms' );
+	$inline = array_values( array_filter( $GLOBALS['slms_inline_scripts'], static fn( array $item ): bool => str_contains( $item['data'], 'window.simpleLMSAdmin' ) ) );
+	check( $inline !== array(), 'SimpleLMS screens must print the module config as a classic inline script fallback.' );
+	same( 'before', $inline[0]['position'] ?? null, 'Config fallback must print before the module scripts.' );
+	check( str_contains( $inline[0]['data'] ?? '', 'simple-lms-certificates' ), 'Config fallback should carry the certificates page flag.' );
+	unset( $_GET['page'] );
+	SLMS_Admin::enqueue_assets( 'toplevel_page_simple-lms' );
+	check( isset( $GLOBALS['slms_script_modules']['simple-lms-admin'] ), 'Top-level SimpleLMS screen must enqueue the React bundle.' );
+	$GLOBALS['slms_script_modules'] = array();
+	SLMS_Admin::enqueue_assets( 'edit-post' );
+	check( ! isset( $GLOBALS['slms_script_modules']['simple-lms-admin'] ), 'Unrelated admin screens must not load the bundle.' );
 
 	// ---- Phase 5: provider seam, unified completion contract ----
 	SLMS_Quizzes::init();

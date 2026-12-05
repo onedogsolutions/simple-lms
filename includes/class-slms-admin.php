@@ -16,6 +16,19 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class SLMS_Admin {
 	/**
+	 * Hook suffixes returned by add_menu_page()/add_submenu_page().
+	 *
+	 * WordPress derives the hook suffix from the *sanitized* parent slug, so
+	 * hardcoding `simplelms_page_*` / `simple-lms_page_*` strings is wrong:
+	 * the real suffix for the Certificates submenu is built from `slms`
+	 * (e.g. `slms_page_simple-lms-certificates`). Always compare against the
+	 * suffixes WordPress actually returned.
+	 *
+	 * @var string[]
+	 */
+	private static array $page_hooks = array();
+
+	/**
 	 * Register admin hooks.
 	 *
 	 * @return void
@@ -31,7 +44,7 @@ final class SLMS_Admin {
 	 * @return void
 	 */
 	public static function register_menu(): void {
-		add_menu_page(
+		$top_hook = add_menu_page(
 			__( 'SimpleLMS', 'simple-lms' ),
 			__( 'SimpleLMS', 'simple-lms' ),
 			'manage_options',
@@ -40,7 +53,7 @@ final class SLMS_Admin {
 			'dashicons-welcome-learn-more',
 			58
 		);
-		add_submenu_page(
+		$cert_hook = add_submenu_page(
 			'simple-lms',
 			__( 'Certificates', 'simple-lms' ),
 			__( 'Certificates', 'simple-lms' ),
@@ -48,16 +61,22 @@ final class SLMS_Admin {
 			'simple-lms-certificates',
 			array( self::class, 'render_page' )
 		);
+
+		foreach ( array( $top_hook, $cert_hook ) as $hook ) {
+			if ( is_string( $hook ) && '' !== $hook ) {
+				self::$page_hooks[] = $hook;
+			}
+		}
 	}
 
 	/**
-	 * Enqueue the React bundle only on the SimpleLMS screen.
+	 * Enqueue the React bundle only on the SimpleLMS screens.
 	 *
 	 * @param string $hook_suffix Current admin page hook.
 	 * @return void
 	 */
 	public static function enqueue_assets( string $hook_suffix ): void {
-		if ( ! in_array( $hook_suffix, array( 'toplevel_page_simple-lms', 'simple-lms_page_simple-lms-certificates' ), true ) ) {
+		if ( ! in_array( $hook_suffix, self::$page_hooks, true ) ) {
 			return;
 		}
 
@@ -77,6 +96,39 @@ final class SLMS_Admin {
 			array(),
 			(string) filemtime( $asset )
 		);
+
+		// Belt and braces: if the menu callback never ran (or another plugin
+		// replaced the screen), fall back to the page query arg so the React
+		// workspace still mounts instead of rendering a blank screen.
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		if ( ! in_array( $page, array( 'simple-lms', 'simple-lms-certificates' ), true ) ) {
+			return;
+		}
+
+		$config = self::page_config();
+		wp_add_inline_script(
+			'jquery-core',
+			'window.simpleLMSAdmin = window.simpleLMSAdmin || ' . wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP ) . ';',
+			'before'
+		);
+	}
+
+	/**
+	 * Configuration object consumed by the React admin bundle.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function page_config(): array {
+		$style_asset = SLMS_PLUGIN_DIR . 'build/admin/admin.css';
+		$style_ver   = file_exists( $style_asset ) ? (string) filemtime( $style_asset ) : SLMS_VERSION;
+		return array(
+			'restUrl'    => esc_url_raw( rest_url( SLMS_REST_API::NAMESPACE ) ),
+			'cssUrl'     => esc_url_raw( SLMS_PLUGIN_URL . 'build/admin/admin.css?ver=' . $style_ver ),
+			'nonce'      => wp_create_nonce( 'wp_rest' ),
+			'courseType' => SLMS_Post_Types::COURSE,
+			'lessonType' => SLMS_Post_Types::LESSON,
+			'page'       => isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : 'simple-lms',
+		);
 	}
 
 	/**
@@ -89,16 +141,7 @@ final class SLMS_Admin {
 	 * @return void
 	 */
 	public static function render_page(): void {
-		$style_asset = SLMS_PLUGIN_DIR . 'build/admin/admin.css';
-		$style_ver   = file_exists( $style_asset ) ? (string) filemtime( $style_asset ) : SLMS_VERSION;
-		$config      = array(
-			'restUrl'    => esc_url_raw( rest_url( SLMS_REST_API::NAMESPACE ) ),
-			'cssUrl'     => esc_url_raw( SLMS_PLUGIN_URL . 'build/admin/admin.css?ver=' . $style_ver ),
-			'nonce'      => wp_create_nonce( 'wp_rest' ),
-			'courseType' => SLMS_Post_Types::COURSE,
-			'lessonType' => SLMS_Post_Types::LESSON,
-			'page'       => isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : 'simple-lms',
-		);
+		$config = self::page_config();
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'SimpleLMS', 'simple-lms' ); ?></h1>

@@ -109,9 +109,13 @@ function VisualText({ label, hint, value, onChange, tags, rows = 2 }) {
 
 function MediaButton({ label, value, onChange }) {
   const [url, setUrl] = useState('');
+  const [mediaUnavailable, setMediaUnavailable] = useState(false);
 
   function pick() {
-    if (!window.wp?.media) return;
+    if (!window.wp?.media) {
+      setMediaUnavailable(true);
+      return;
+    }
     const frame = window.wp.media({
       title: label,
       multiple: false,
@@ -126,13 +130,16 @@ function MediaButton({ label, value, onChange }) {
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <button type="button" onClick={pick} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50">
         {value > 0 ? `${label} #${value}` : `Choose ${label}`}
       </button>
       {url && value > 0 && <img src={url} alt="" className="h-8 w-8 rounded object-cover ring-1 ring-slate-200" />}
       {value > 0 && (
         <button type="button" onClick={() => { onChange(0); setUrl(''); }} className="text-xs text-red-700 hover:underline">Remove</button>
+      )}
+      {mediaUnavailable && (
+        <span className="text-[11px] text-amber-700">Media library unavailable — reload the page to pick images.</span>
       )}
     </div>
   );
@@ -458,10 +465,17 @@ function PageStyleTab({ page, fonts, onChange }) {
     apiRequest(`/certificates/${templateId}`, { signal: controller.signal })
       .then((payload) => {
         setMeta(payload);
+        // Guard against empty/initial responses: design may arrive null or
+        // without blocks, and the builder must still render a usable editor.
+        const design = payload.design && typeof payload.design === 'object' ? payload.design : {};
         setDraft({
           title: payload.title || '',
-          design: payload.design,
-          bound_course_ids: payload.bound_course_ids || [],
+          design: {
+            ...design,
+            page: design.page || {},
+            blocks: Array.isArray(design.blocks) ? design.blocks : [],
+          },
+          bound_course_ids: Array.isArray(payload.bound_course_ids) ? payload.bound_course_ids : [],
           is_default: Boolean(payload.is_default),
         });
         setPdfUrl('');
